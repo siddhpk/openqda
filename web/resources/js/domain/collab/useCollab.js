@@ -33,7 +33,13 @@ const call = async (url, type = 'post', body = undefined) => {
 };
 
 export const useCollab = (initial = null) => {
-  if (initial && !state.data) state.data = initial;
+  // every page load brings the server's current state (also after another
+  // account signed in in the same window)
+  if (initial) {
+    state.data = initial;
+    state.error = null;
+    state.authUrl = null;
+  }
 
   const refresh = () => call(route('desktop.collab.status'), 'get');
 

@@ -18,6 +18,9 @@ final class Applier
 {
     private const ID = '/^n[0-9a-f]{20}$/';
 
+    /** Row gids of replicated tables are uuids; they become local keys and file names. */
+    private const UUID = '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i';
+
     /**
      * @param  array<int, mixed>  $ops
      * @return array{new: int[], events: array, need_blobs: string[], roster: bool}
@@ -49,6 +52,10 @@ final class Applier
                 // with the next comparison of version vectors, after the roster op
                 $pub = Roster::pubOf($projectGid, $op['o']);
                 if ($pub === null || ! OpLog::verify($op, $pub)) {
+                    continue;
+                }
+                // a row belongs to one project: ops of another project never touch it
+                if (! self::ownRow($op, $projectGid)) {
                     continue;
                 }
                 $status = $op['k'] === 'yupd' ? self::docStatus($projectGid, $op) : 'applied';
@@ -114,7 +121,18 @@ final class Applier
             && in_array($op['k'], ['put', 'reject', 'yupd'], true)
             && isset($op['f']) && is_array($op['f'])
             && ($op['t'] === '_members' || $op['t'] === '_users' || SyncSchema::has($op['t']))
-            && strlen($op['r']) <= 191;
+            && preg_match($op['t'] === '_members' ? self::ID : self::UUID, $op['r']) === 1;
+    }
+
+    /** False when the row is already known as part of another project. */
+    private static function ownRow(array $op, string $projectGid): bool
+    {
+        if ($op['t'] === '_members' || $op['t'] === '_users') {
+            return true;
+        }
+        $shadow = Shadow::get($op['t'], (string) $op['r']);
+
+        return $shadow === null || $shadow->project_gid === $projectGid;
     }
 
     /** Co-editing updates count only from Primaries and the text's creator. */

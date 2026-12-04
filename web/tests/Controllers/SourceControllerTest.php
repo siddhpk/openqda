@@ -15,6 +15,7 @@ use App\Models\User;
 use App\Models\Variable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -357,6 +358,35 @@ class SourceControllerTest extends TestCase
         $response->assertJson(['success' => true]);
 
         $this->assertEquals($this->user->id, $source->fresh()->modifying_user_id);
+    }
+
+    public function test_update_stores_only_the_cleaned_editor_text()
+    {
+        $source = Source::factory()->create([
+            'project_id' => $this->project->id,
+            'creating_user_id' => $this->user->id,
+        ]);
+        $htmlPath = storage_path('app/projects/'.$this->project->id.'/sources/'.$source->id.'.html');
+        File::ensureDirectoryExists(dirname($htmlPath));
+        file_put_contents($htmlPath, '<p>before</p>');
+        SourceStatus::create(['source_id' => $source->id, 'status' => 'converted:html', 'path' => $htmlPath]);
+
+        $this->actingAs($this->user)->post(route('source.update'), [
+            'id' => $source->id,
+            // extra keys were once written to the file unchecked
+            'content' => ['editorContent' => '<p>after <a href="https://example.org">link</a></p><img src=x>',
+                'x' => '<img src=x onerror=alert(1)>'],
+        ])->assertStatus(200)->assertJson(['success' => true]);
+
+        $stored = file_get_contents($htmlPath);
+        $this->assertStringContainsString('<p>after <a href="https://example.org">link</a></p>', $stored);
+        $this->assertStringNotContainsString('onerror', $stored);
+        $this->assertStringNotContainsString('src=x', $stored, 'a relative image source is dropped');
+
+        $this->actingAs($this->user)->post(route('source.update'), [
+            'id' => $source->id,
+            'content' => ['x' => '<p>no editor text</p>'],
+        ])->assertSessionHasErrors('content.editorContent');
     }
 
     public function test_rename_source()

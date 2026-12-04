@@ -11,7 +11,41 @@ const IdAttributor = new Attributor('id', 'data-codeve-id', {
 const TitleAttributor = new Attributor('title', 'title', {
   scope: Scope.INLINE,
 });
-const ClassAttributor = new Attributor('class', 'class', {
+/**
+ * Only the classes this module sets itself: a class from a document or a
+ * collaborator (for example "fixed inset-0 z-50") could otherwise lay
+ * anything over the page.
+ */
+let allowedClasses = null;
+export const safeHighlightClasses = (value) => {
+  allowedClasses ??= new Set([
+    ...classList,
+    'border-b',
+    'border-2',
+    'border-background',
+  ]);
+  return String(value ?? '')
+    .split(/\s+/)
+    .filter((c) => allowedClasses.has(c))
+    .join(' ');
+};
+
+class HighlightClassAttributor extends Attributor {
+  add(node, value) {
+    const safe = safeHighlightClasses(value);
+    if (!safe) {
+      node.removeAttribute(this.keyName);
+      return false;
+    }
+    return super.add(node, safe);
+  }
+
+  value(node) {
+    return safeHighlightClasses(node.getAttribute(this.keyName));
+  }
+}
+
+const ClassAttributor = new HighlightClassAttributor('class', 'class', {
   scope: Scope.INLINE,
 });
 

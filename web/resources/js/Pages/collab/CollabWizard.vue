@@ -18,30 +18,103 @@
           />
         </ol>
 
-        <!-- sign in (both ways) -->
+        <!-- connection (both ways): what this computer still needs -->
         <template v-if="step === 'connect'">
-          <p>
-            Sign in to Tailscale with <strong>your own</strong> free account
-            (Google, Microsoft, GitHub or Apple). Nobody administers anyone
-            else's account, and only OpenQDA joins, not the rest of this
-            computer.
+          <p
+            v-if="blocked?.message"
+            class="text-amber-800"
+            data-test="wizard-blocked"
+          >
+            {{ blocked.message }}
           </p>
-          <Button
-            data-test="wizard-signin"
-            :disabled="working"
-            @click="signIn"
-            >{{
-              popupOpen ? 'Open the sign-in window again' : 'Sign in'
-            }}</Button
-          >
-          <Waiting v-if="popupOpen"
-            >Finish in the small window; this continues by itself.</Waiting
-          >
+
+          <!-- a tagged computer cannot accept a shared computer -->
+          <template v-if="blocked?.status === 'needs_personal_account'">
+            <Button
+              data-test="wizard-switch-account"
+              :disabled="working"
+              @click="switchAccount"
+              >Sign out and sign in with my account</Button
+            >
+          </template>
+
+          <!-- another network: the Tailscale invitation comes first -->
+          <template v-else-if="blocked?.status === 'needs_network'">
+            <Button
+              data-test="wizard-join-again"
+              :disabled="working"
+              @click="join(false)"
+              >Join again</Button
+            >
+          </template>
+
+          <template v-else-if="connection === 'starting'">
+            <Waiting
+              >OpenQDA is reconnecting to Tailscale; this continues by
+              itself.</Waiting
+            >
+          </template>
+
+          <template v-else-if="connection === 'paused'">
+            <p v-if="!blocked?.message">
+              This computer is disconnected from Tailscale. Reconnect it; no new
+              sign-in is needed.
+            </p>
+            <Button
+              data-test="wizard-reconnect"
+              :disabled="working"
+              @click="reconnect"
+              >Reconnect</Button
+            >
+          </template>
+
+          <template v-else-if="connection === 'approval'">
+            <Waiting v-if="!blocked?.message"
+              >This computer waits for the Tailscale network's admin to approve
+              it.</Waiting
+            >
+          </template>
+
+          <template v-else-if="connection === 'unavailable'">
+            <p v-if="!blocked?.message" class="text-amber-800">
+              The collaboration service of OpenQDA is not running. Restart
+              OpenQDA.
+            </p>
+          </template>
+
+          <template v-else>
+            <p>
+              Sign in to Tailscale with <strong>your own</strong> free account
+              (Google, Microsoft, GitHub or Apple). Nobody administers anyone
+              else's account, and only OpenQDA joins, not the rest of this
+              computer.
+            </p>
+            <p class="text-xs opacity-80">
+              OpenQDA joins as its own device. If this computer already uses the
+              Tailscale app, sign in with the same account; you only do this
+              once.
+            </p>
+            <Button
+              data-test="wizard-signin"
+              :disabled="working"
+              @click="signIn"
+              >{{
+                popupOpen ? 'Open the sign-in window again' : 'Sign in'
+              }}</Button
+            >
+            <Waiting v-if="popupOpen"
+              >Finish in the small window; this continues by itself.</Waiting
+            >
+          </template>
         </template>
 
         <!-- invite: which project and role -->
         <template v-else-if="step === 'project'">
-          <label class="block space-y-1">
+          <p v-if="!choices.length" data-test="wizard-no-project">
+            You have no project to share yet. Create a project first (or open a
+            project you created), then invite people to it.
+          </p>
+          <label v-else class="block space-y-1">
             <span class="font-medium">Project</span>
             <select
               v-model="projectId"
@@ -180,12 +253,18 @@
             >Join</Button
           >
           <div v-if="confirmMove" class="space-y-2 text-amber-800">
-            <p>
+            <p v-if="confirmMove.current">
               This computer is in the network
               <strong>{{ confirmMove.current }}</strong
               >; the invitation moves OpenQDA to
               <strong>{{ confirmMove.target }}</strong
               >.
+            </p>
+            <p v-else>
+              This computer is set up for another Tailscale network; the
+              invitation moves OpenQDA to
+              <strong>{{ confirmMove.target || 'the team network' }}</strong>
+              and replaces that setup.
             </p>
             <Button variant="destructive" size="sm" @click="join(true)"
               >Move and join</Button
@@ -242,6 +321,7 @@ import { computed, h, onUnmounted, ref, watch } from 'vue';
 import DialogBase from '../../dialogs/DialogBase.vue';
 import Button from '../../Components/interactive/Button.vue';
 import { useCollab } from '../../domain/collab/useCollab.js';
+import { connectionState } from '../../domain/collab/connection.js';
 import {
   isShareLink,
   openPopup,
@@ -273,7 +353,8 @@ const Waiting = (_, { slots }) =>
 
 const collab = useCollab();
 const data = computed(() => collab.data.value ?? {});
-const connected = computed(() => data.value.tailscale?.state === 'Running');
+const connection = computed(() => connectionState(data.value.tailscale));
+const connected = computed(() => connection.value === 'connected');
 const oauth = computed(() => !!data.value.oauth);
 
 const step = ref('connect');
@@ -296,6 +377,8 @@ const shareToAccept = ref(null);
 const inviterName = ref('');
 const joinGid = ref(null);
 const joinFailed = ref(null);
+// the server's answer that holds the join back (what is missing, and why)
+const blocked = ref(null);
 
 const steps = computed(() =>
   props.mode === 'invite'
@@ -335,6 +418,7 @@ const fail = (message) => {
 
 const start = () => {
   error.value = null;
+  blocked.value = null;
   if (props.mode === 'invite') {
     projectId.value = props.projectId ?? choices.value[0]?.id ?? null;
     step.value = connected.value ? 'project' : 'connect';
@@ -343,6 +427,17 @@ const start = () => {
   }
   clearInterval(timer);
   timer = setInterval(tick, 2000);
+  tick(); // fresh state right away, not the page's cached one
+};
+
+/** Whether what held the join back is resolved, so joining can go on. */
+const unblocked = () => {
+  const b = blocked.value;
+  const ts = data.value.tailscale ?? {};
+  if (!b || !connected.value) return false;
+  if (b.status === 'needs_personal_account') return !ts.tags?.length;
+  if (b.status === 'needs_network') return !b.target || ts.tailnet === b.target;
+  return b.status === 'needs_connection';
 };
 
 /** Everything that finishes outside OpenQDA is noticed here. */
@@ -350,10 +445,15 @@ const tick = async () => {
   if (!props.show) return;
   if (popup && popup.closed) popupOpen.value = false;
   await collab.refresh();
-  if (step.value === 'connect' && connected.value) {
-    closePopup();
-    if (props.mode === 'invite') step.value = 'project';
-    else join(false);
+  if (step.value === 'connect' && !working.value) {
+    if (props.mode === 'invite' && connected.value) {
+      closePopup();
+      if (!props.projectId) projectId.value ??= choices.value[0]?.id ?? null;
+      step.value = 'project';
+    } else if (props.mode === 'join' && unblocked()) {
+      closePopup();
+      join(false);
+    }
   }
   if (step.value === 'accept' && joinGid.value) {
     const pending = (data.value.joins ?? []).find(
@@ -368,6 +468,7 @@ const tick = async () => {
 };
 
 const signIn = async () => {
+  error.value = null;
   popup = popup && !popup.closed ? popup : openPopup();
   popupOpen.value = true;
   working.value = true;
@@ -375,11 +476,31 @@ const signIn = async () => {
   working.value = false;
   const url = res?.authUrl ?? res?.tailscale?.auth_url;
   if (url) popup.go(url);
-  else if (connected.value) tick();
   else {
     closePopup();
-    fail();
+    if (res && connection.value !== 'signin') tick();
+    else fail();
   }
+};
+
+/** A computer that signed in before only needs to connect again. */
+const reconnect = async () => {
+  error.value = null;
+  working.value = true;
+  const res = await collab.connect();
+  working.value = false;
+  if (!res) return fail();
+  tick();
+};
+
+/** Leave a team network joined with a key, then sign in as a person. */
+const switchAccount = async () => {
+  error.value = null;
+  working.value = true;
+  const res = await collab.signOut();
+  working.value = false;
+  if (!res) return fail();
+  blocked.value = { ...blocked.value, status: 'needs_connection', message: '' };
 };
 
 const chooseProject = async () => {
@@ -460,7 +581,14 @@ const onPasteInvite = (e) => {
   }
 };
 
+const BLOCKING = [
+  'needs_connection',
+  'needs_personal_account',
+  'needs_network',
+];
+
 const join = async (move) => {
+  if (working.value) return; // one request at a time
   error.value = null;
   confirmMove.value = null;
   working.value = true;
@@ -468,12 +596,15 @@ const join = async (move) => {
   working.value = false;
   if (!r) return fail();
   joinGid.value = r.project ?? joinGid.value;
-  if (r.status === 'needs_signin') {
+  if (BLOCKING.includes(r.status)) {
+    blocked.value = r;
     step.value = 'connect';
   } else if (r.status === 'needs_confirm') {
+    blocked.value = null;
     step.value = 'paste';
     confirmMove.value = r;
   } else {
+    blocked.value = null;
     shareToAccept.value = r.share_link ?? null;
     inviterName.value = r.inviter ?? '';
     // one click opens the window (a window opened after waiting is blocked)

@@ -126,9 +126,16 @@ export const jaccard = (counts, i, j) => {
   return denom > 0 ? c / denom : 0;
 };
 
+/**
+ * A cell as text a spreadsheet will not run: names come from documents and
+ * collaborators, and "=", "+", "-", "@" (or a tab/return) at the start
+ * would make it a formula. Numbers stay numbers.
+ */
+export const csvCell = (v) => {
+  let s = String(v ?? '');
+  if (typeof v !== 'number' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return `"${s.replace(/"/g, '""')}"`;
+};
+
 export const toCsv = (rows) =>
-  rows
-    .map((r) =>
-      r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')
-    )
-    .join('\n');
+  rows.map((r) => r.map(csvCell).join(',')).join('\n');

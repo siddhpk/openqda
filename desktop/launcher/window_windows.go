@@ -45,6 +45,17 @@ type appWindowSearch struct {
 	found uintptr
 }
 
+const (
+	trayName = "system tray icon"
+	exitHint = "Use Stop OpenQDA in the Start menu or the Sharing page to exit."
+)
+
+// showExistingApp opens (or brings to the front) the window of an OpenQDA
+// that already runs.
+func showExistingApp(exe string, layout Layout, url string) error {
+	return startAppWindow(exe, layout, url, true, nil)
+}
+
 func startAppWindow(exe string, layout Layout, _ string, wait bool, onFailure func(error)) error {
 	cmd := exec.Command(exe, "--window", "--data", layout.Data)
 	var stderr bytes.Buffer

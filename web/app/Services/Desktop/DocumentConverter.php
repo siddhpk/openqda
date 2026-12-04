@@ -2,6 +2,7 @@
 
 namespace App\Services\Desktop;
 
+use App\Services\Qda\HtmlSanitizer;
 use Illuminate\Support\Str;
 use PhpOffice\PhpWord\IOFactory;
 use RuntimeException;
@@ -30,7 +31,13 @@ class DocumentConverter
         return in_array($this->extension($path), array_merge(array_keys(self::READERS), ['md', 'markdown', 'html', 'htm']), true);
     }
 
+    /** The document as HTML, cleaned of anything but text structure. */
     public function toHtml(string $path): string
+    {
+        return HtmlSanitizer::clean($this->convert($path));
+    }
+
+    private function convert(string $path): string
     {
         $ext = $this->extension($path);
         if (in_array($ext, ['md', 'markdown'], true)) {

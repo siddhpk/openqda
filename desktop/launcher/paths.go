@@ -68,7 +68,19 @@ func ResolveLayout(exe, dataOverride string) (Layout, error) {
 	if err != nil {
 		return Layout{}, err
 	}
-	return Layout{Root: root, App: filepath.Join(root, "app"), Runtime: filepath.Join(root, "runtime"), Data: abs}, nil
+	return Layout{Root: root, App: filepath.Join(root, "app"), Runtime: runtimeDir(root), Data: abs}, nil
+}
+
+// runtimeDir is <root>/runtime, or Contents/Helpers in a macOS app bundle
+// (programs belong there, not under Resources, for code signing).
+func runtimeDir(root string) string {
+	if filepath.Base(root) == "Resources" {
+		helpers := filepath.Join(filepath.Dir(root), "Helpers")
+		if isFile(filepath.Join(helpers, "frankenphp")) {
+			return helpers
+		}
+	}
+	return filepath.Join(root, "runtime")
 }
 
 func defaultDataDir() string {

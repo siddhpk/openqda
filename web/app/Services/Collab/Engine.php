@@ -42,7 +42,7 @@ final class Engine
 
     public static function refold(string $tbl, string $gid, string $projectGid): array
     {
-        $ops = OpLog::forRow($tbl, $gid);
+        $ops = OpLog::forRow($tbl, $gid, ['put', 'reject'], $projectGid);
         $state = RowFolder::fold($ops, fn ($node, $hlc) => Roster::roleAt($projectGid, $node, $hlc), Collab::node());
         foreach ($ops as $op) {
             $status = $state['statuses'][$op['id']] ?? $op['_status'];
@@ -65,7 +65,8 @@ final class Engine
         $local = IdMap::local($tbl, $gid);
 
         if ($tbl === 'projects') {
-            if ($local === null) {
+            // only this collaboration's own project, never another local one
+            if ($local === null || (int) $local !== Collab::projectId($projectGid)) {
                 return null;
             }
             $cols = array_intersect_key($values, array_flip(SyncSchema::fields('projects')));
@@ -77,6 +78,14 @@ final class Engine
         }
 
         $existing = $local !== null ? SyncSchema::load($tbl, $local) : null;
+        $projectId = Collab::projectId($projectGid);
+        // a row of another local project (for example one this laptop stopped
+        // collaborating on) is never changed, moved or deleted from here
+        if ($existing && SyncSchema::projectIdOf($tbl, $existing) !== $projectId) {
+            Shadow::setState($tbl, $gid, 'foreign');
+
+            return null;
+        }
         if (! empty($values['_deleted'])) {
             Shadow::setState($tbl, $gid, 'ok');
             if ($existing && SyncSchema::replicable($tbl, $existing)) {
@@ -109,6 +118,13 @@ final class Engine
         }
 
         $cols = $t['cols'];
+        // references must stay inside this project
+        $row = $existing ? array_merge($existing, $cols) : $cols;
+        if (SyncSchema::projectIdOf($tbl, $row) !== $projectId) {
+            Shadow::setState($tbl, $gid, 'foreign');
+
+            return null;
+        }
         if (Schema::hasColumn($tbl, 'updated_at')) {
             $cols['updated_at'] = now();
         }
@@ -121,7 +137,12 @@ final class Engine
             if (Schema::hasColumn($tbl, 'created_at') && empty($cols['created_at'])) {
                 $cols['created_at'] = now();
             }
-            $local = self::insert($tbl, $gid, $cols);
+            $local = self::insert($tbl, $gid, $cols, $projectId);
+            if ($local === null) {
+                Shadow::setState($tbl, $gid, 'foreign');
+
+                return null;
+            }
         }
         if (! empty(SyncSchema::def($tbl)['files'])) {
             Blobs::afterSource($local, $values, $projectGid);
@@ -132,7 +153,7 @@ final class Engine
         return Events::upsert($tbl, $local, $projectGid);
     }
 
-    private static function insert(string $tbl, string $gid, array $cols): string
+    private static function insert(string $tbl, string $gid, array $cols, ?int $projectId): ?string
     {
         $def = SyncSchema::def($tbl);
         try {
@@ -165,6 +186,10 @@ final class Engine
                     continue;
                 }
                 $match = DB::table($tbl)->where($where)->first();
+                if ($match && SyncSchema::projectIdOf($tbl, (array) $match) !== $projectId) {
+                    // the same key exists in another local project: never take that row over
+                    return null;
+                }
                 if ($match) {
                     $local = SyncSchema::pkString($tbl, (array) $match);
                     IdMap::put($tbl, $local, $gid, false);

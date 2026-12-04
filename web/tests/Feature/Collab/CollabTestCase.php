@@ -41,6 +41,15 @@ abstract class CollabTestCase extends TestCase
     /** The Tailscale state the fake node agent reports. */
     public string $tailnetState = 'Running';
 
+    /** Whether the fake node signed in before (the launcher's marker). */
+    public bool $tailnetSignedIn = true;
+
+    /** Whether the fake node is started (connecting or connected). */
+    public bool $tailnetStarted = true;
+
+    /** Tags of the fake node (a key from a one-click invitation tags it). */
+    public array $tailnetTags = [];
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -61,7 +70,8 @@ abstract class CollabTestCase extends TestCase
             }
             if ($path === '/v1/status') {
                 return Http::response(['tailscale' => ['state' => $test->tailnetState, 'ip' => $test->nodes[$test->current]['ip'] ?? '100.64.0.1',
-                    'dns' => "openqda-{$test->current}.lab.ts.net", 'tailnet' => $test->tailnetName], 'cluster' => ['peers' => [], 'presence' => []]]);
+                    'dns' => "openqda-{$test->current}.lab.ts.net", 'tailnet' => $test->tailnetName, 'signed_in' => $test->tailnetSignedIn,
+                    'started' => $test->tailnetStarted, 'configured' => true, 'tags' => $test->tailnetTags], 'cluster' => ['peers' => [], 'presence' => []]]);
             }
 
             return Http::response(['ok' => true]);

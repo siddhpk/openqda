@@ -125,9 +125,10 @@ final class OpLog
     }
 
     /** @return array<int, array> ops of one row (oldest first), with their status */
-    public static function forRow(string $tbl, string $row, array $kinds = ['put', 'reject']): array
+    public static function forRow(string $tbl, string $row, array $kinds = ['put', 'reject'], ?string $projectGid = null): array
     {
         return DB::table('collab_ops')->where('tbl', $tbl)->where('row_gid', $row)->whereIn('kind', $kinds)
+            ->when($projectGid !== null, fn ($q) => $q->where('project_gid', $projectGid))
             ->where('status', '!=', 'waiting')->orderBy('hlc')->orderBy('id')->get(['payload', 'status'])
             ->map(fn ($r) => json_decode($r->payload, true) + ['_status' => $r->status])->all();
     }

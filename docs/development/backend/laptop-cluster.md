@@ -46,6 +46,15 @@ They talk over loopback only. Both directions use the installation's token (`OPE
   probing `openqda-*` hosts.
 - **Frames.** `hb`, `vv`, `ops`, `bget`, `bdat`, `berr`, `y` (co-editing update, fast path), `aw` (cursor
   state). Ops are opaque to Go.
+- **Joining while linked.** An invitation from a laptop this one already shares another project with travels
+  in the handshake of a new connection; the acceptor checks it like any other (also for a known member), and the
+  new connection then gives way to the existing link.
+- **Connection state.** `/v1/status` reports the node's Tailscale `state` plus `configured` (state saved),
+  `started` and `signed_in` (connected at least once; a marker in `<data>/tailscale` that signing out removes).
+  `App\Services\Collab\Connection` (and `resources/js/domain/collab/connection.js`) turn these into `connected`,
+  `starting`, `paused`, `approval`, `signin` or `unavailable`. A join answers `needs_connection` with that reason,
+  `needs_personal_account` (tagged node, share invitation), `needs_network` (another network, no key) or
+  `needs_confirm` (a key would replace this computer's identity) instead of a generic sign-in.
 
 ## Operations
 
@@ -112,6 +121,10 @@ local paths.
   `/_collab/local/blob/{sha}`. `Blobs::place` writes them to the usual local path and sets the source status
   to `converted:html`.
 - A file is served only to members of a project that contains it.
+- The path is built only from safe parts (`Blobs::sourcePath`): the local id must be a uuid, the extension
+  comes from a fixed list of document types (anything else is stored as `.bin`), and the file must land directly
+  in `projects/{local project}/sources`. Files are hashed, served and deleted only inside
+  `storage/app/projects` (`App\Support\StoragePaths`).
 
 ## Co-editing
 
@@ -137,6 +150,14 @@ Memo content and the text of an unlocked source are shared Yjs documents.
 - **Loopback APIs.** They bind to 127.0.0.1 and require the token. The storage API also requires the `collab`
   channel set by Caddy, and that channel serves no pages. Browser tokens for `/_live` are short-lived HMACs
   issued only to sessions that may open the project, so the sharing feature's access-code gate also covers it.
+- **What a member's laptop can send.** Every row id (`r`) must be a uuid (`_members`: a node id), so it can
+  never steer a local key or file name. A row belongs to one project: an op is ignored when the row is known in
+  another project (`Applier::ownRow`), `Engine::materialize` never changes, moves or deletes a row of another
+  local project, references (`project_id`, a parent's id) must resolve inside the op's project, and a unique
+  collision never takes over a row of another project. Such rows are kept as `state = foreign`.
+- **Documents.** Converted and edited HTML is cleaned before it is stored (`App\Services\Qda\HtmlSanitizer`):
+  only text structure stays. Pages carry a Content-Security-Policy in the laptop edition
+  (`App\Http\Middleware\SecurityHeaders`), and Caddy serves `storage/app/public` sandboxed.
 - **Not covered.** A removed member keeps their copy (no remote wipe). A member's laptop is trusted with the
   project's data.
 
@@ -150,5 +171,7 @@ Memo content and the text of an unlocked source are shared Yjs documents.
   - presence and co-editing
   - token and control checks
 - PHP: `tests/Unit/Collab/RowFolderTest.php`, plus `tests/Feature/Collab/*`, which run two laptops as two
-  SQLite databases (`CollabTestCase`). They need the sodium and pdo_sqlite extensions.
+  SQLite databases (`CollabTestCase`). They need the sodium and pdo_sqlite extensions. `PeerSafetyTest` sends
+  forged ops from a member's laptop (paths, file types, rows of other projects); `JoinFlowTest` covers every
+  join status and joining again after leaving.
 - JS: `resources/js/domain/collab/*.test.js` (textarea binding, seeding, leader election, live client).

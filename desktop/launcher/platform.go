@@ -2,85 +2,37 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 )
 
-// OpenBrowser opens url in the default browser.
-func OpenBrowser(url string) error {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
-	case "darwin":
-		cmd = exec.Command("open", url)
-	default:
-		cmd = exec.Command("xdg-open", url)
+// The operating-system specific parts (dialogs, opening the browser,
+// autostart) are in native_windows.go and native_other.go.
+
+// checkWebAddress accepts only http(s) addresses, so opening "a link" can
+// never start a program or open a local file.
+func checkWebAddress(address string) error {
+	u, err := url.Parse(address)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("not a web address: %q", address)
 	}
-	hideWindow(cmd)
-	return cmd.Start()
+	return nil
 }
 
-// SetAutostart starts OpenQDA (in the background, no browser) when the user
-// signs in. Windows: HKCU Run key; macOS: LaunchAgent; Linux: XDG autostart.
-func SetAutostart(exe string, on bool) error {
-	switch runtime.GOOS {
-	case "windows":
-		key := `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
-		var cmd *exec.Cmd
-		if on {
-			cmd = exec.Command("reg", "add", key, "/v", "OpenQDA", "/t", "REG_SZ", "/d", fmt.Sprintf(`"%s" --background`, exe), "/f")
-		} else {
-			cmd = exec.Command("reg", "delete", key, "/v", "OpenQDA", "/f")
-		}
-		hideWindow(cmd)
-		if err := cmd.Run(); err != nil && on {
-			return err
-		}
-		return nil
-	case "darwin":
-		home, _ := os.UserHomeDir()
-		plist := filepath.Join(home, "Library", "LaunchAgents", "org.openqda.desktop.plist")
-		if !on {
-			os.Remove(plist)
-			return nil
-		}
-		if err := os.MkdirAll(filepath.Dir(plist), 0o755); err != nil {
-			return err
-		}
-		content := `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>Label</key><string>org.openqda.desktop</string>
-	<key>ProgramArguments</key>
-	<array><string>` + xmlEscape(exe) + `</string><string>--background</string></array>
-	<key>RunAtLoad</key><true/>
-</dict>
-</plist>
-`
-		return os.WriteFile(plist, []byte(content), 0o644)
-	default:
-		cfgHome := os.Getenv("XDG_CONFIG_HOME")
-		if cfgHome == "" {
-			home, _ := os.UserHomeDir()
-			cfgHome = filepath.Join(home, ".config")
-		}
-		file := filepath.Join(cfgHome, "autostart", "openqda.desktop")
-		if !on {
-			os.Remove(file)
-			return nil
-		}
-		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-			return err
-		}
-		return os.WriteFile(file, []byte("[Desktop Entry]\nType=Application\nName=OpenQDA\nExec=\""+exe+"\" --background\nX-GNOME-Autostart-enabled=true\n"), 0o644)
+// autostartPathProblem refuses autostart for a copy macOS runs from a
+// temporary place: straight from the disk image (/Volumes) or from a
+// randomized "App Translocation" folder. The login item would point to a
+// path that is gone at the next sign-in.
+func autostartPathProblem(exe string) error {
+	if strings.HasPrefix(exe, "/Volumes/") || strings.Contains(exe, "/AppTranslocation/") {
+		return errors.New("move OpenQDA to the Applications folder first, then start it from there to turn on starting at sign-in")
 	}
+	return nil
 }
 
 func xmlEscape(s string) string {

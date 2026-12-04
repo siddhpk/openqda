@@ -57,6 +57,41 @@
         >
       </div>
     </template>
+    <template v-else-if="connection === 'starting'">
+      <p data-test="tailscale-reconnecting">
+        OpenQDA is reconnecting to the team network. This takes a moment after
+        OpenQDA starts; no sign-in is needed.
+      </p>
+      <Button
+        variant="ghost"
+        size="sm"
+        :disabled="busy"
+        @click="emit('refresh')"
+        >Check again</Button
+      >
+    </template>
+    <template v-else-if="connection === 'paused'">
+      <p>
+        This computer is disconnected from the team network. Its Tailscale
+        identity is kept, so reconnecting needs no new sign-in.
+      </p>
+      <Button :disabled="busy" data-test="reconnect" @click="emit('connect')"
+        >Reconnect</Button
+      >
+    </template>
+    <template v-else-if="connection === 'approval'">
+      <p>
+        This computer waits for the Tailscale network's admin to approve it in
+        the Tailscale admin console. It connects by itself afterwards.
+      </p>
+      <Button
+        variant="ghost"
+        size="sm"
+        :disabled="busy"
+        @click="emit('refresh')"
+        >Check again</Button
+      >
+    </template>
     <template v-else>
       <p>
         Collaborators work on their own laptops; OpenQDA keeps the copies in
@@ -64,6 +99,10 @@
         Tailscale account (Google, Microsoft, GitHub or Apple); nobody
         administers anyone else's account. Only OpenQDA joins, not the rest of
         this computer.
+      </p>
+      <p class="text-xs opacity-80">
+        OpenQDA joins as its own device, separately from a Tailscale app on this
+        computer. If you use that app, sign in with the same account.
       </p>
       <p v-if="authUrl || ts.auth_url" class="font-medium" data-test="auth-url">
         Finish in your browser:
@@ -85,7 +124,10 @@
       </div>
     </template>
 
-    <div v-if="agent && (ts.started || running)" class="pt-2 border-t">
+    <div
+      v-if="agent && (ts.started || ts.signed_in || running)"
+      class="pt-2 border-t"
+    >
       <Button
         variant="ghost"
         size="sm"
@@ -186,6 +228,10 @@
 <script setup>
 import { computed, ref } from 'vue';
 import Button from '../../Components/interactive/Button.vue';
+import {
+  connectionLabel,
+  connectionState,
+} from '../../domain/collab/connection.js';
 
 const props = defineProps({
   ts: { type: Object, default: () => ({}) },
@@ -206,19 +252,8 @@ const emit = defineEmits([
 ]);
 
 const running = computed(() => props.ts?.state === 'Running');
-const stateLabel = computed(
-  () =>
-    ({
-      Running: 'Connected',
-      NeedsLogin: 'Sign-in needed',
-      NeedsMachineAuth: 'Waiting for approval',
-      Starting: 'Starting',
-      Stopped: 'Not connected',
-      Unavailable: 'Unavailable',
-    })[props.ts?.state] ??
-    props.ts?.state ??
-    'Not connected'
-);
+const connection = computed(() => connectionState(props.ts));
+const stateLabel = computed(() => connectionLabel(props.ts));
 
 const clientId = ref('');
 const clientSecret = ref('');

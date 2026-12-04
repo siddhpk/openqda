@@ -18,6 +18,7 @@ use App\Models\Project;
 use App\Models\Source;
 use App\Models\SourceStatus;
 use App\Models\Variable;
+use App\Services\Qda\HtmlSanitizer;
 use App\Traits\SourceExists;
 use App\Traits\ValidatesStoragePath;
 use DB;
@@ -349,7 +350,8 @@ class SourceController extends Controller
      */
     public function update(UpdateSourceRequest $request)
     {
-        $content = $request->input('content');
+        // only the edited text, and only its text structure (never scripts or handlers)
+        $content = HtmlSanitizer::clean((string) $request->input('content.editorContent'));
         $id = $request->input('id');
 
         $source = Source::findOrFail($id);  // This throws a 404 if the model is not found
@@ -547,22 +549,16 @@ class SourceController extends Controller
         }
         try {
 
-            // Delete the plain_text file
-            if ($source->upload_path) {
-                // Assuming it's a relative path from Laravel's base directory
-                $plainTextFullPath = $source->upload_path;
-                if (File::exists($plainTextFullPath)) {
-                    File::delete($plainTextFullPath);
-                }
+            // Delete the original file, only inside the projects' storage folder
+            $plainTextFullPath = $source->upload_path ? $this->validateStoragePath($source->upload_path) : null;
+            if ($plainTextFullPath !== null) {
+                File::delete($plainTextFullPath);
             }
 
-            // Delete the rich_text file
-            if (($source->converted && $source->converted->path)) {
-                // Assuming it's an absolute path from the system's root
-                if (File::exists($source->converted->path)) {
-                    File::delete($source->converted->path);
-
-                }
+            // Delete the rich_text file, only inside the projects' storage folder
+            $richTextFullPath = $source->converted?->path ? $this->validateStoragePath($source->converted->path) : null;
+            if ($richTextFullPath !== null) {
+                File::delete($richTextFullPath);
             }
             SourceStatus::where('source_id', $source->id)->delete();
 

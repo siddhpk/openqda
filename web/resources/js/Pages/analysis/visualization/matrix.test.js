@@ -4,6 +4,7 @@ import {
   cooccurrence,
   jaccard,
   orderCodes,
+  toCsv,
 } from '../../../../../plugins/visualization/src/matrix/helpers.js';
 
 describe('matrix helpers', () => {
@@ -57,5 +58,14 @@ describe('matrix helpers', () => {
     const near = cooccurrence(codes, { distance: 200 });
     expect(near.counts[1][2]).toBe(1); // s2 ends at 20, s4 starts at 200
     expect(jaccard(exact.counts, 0, 1)).toBeCloseTo(1 / (1 + 2 - 1), 10);
+  });
+
+  it('exports names as text a spreadsheet does not run', () => {
+    const csv = toCsv([
+      ['=HYPERLINK("http://x")', '+1', '-2', '@SUM(A1)', 'Trust', 3, -1],
+    ]);
+    expect(csv).toBe(
+      `"'=HYPERLINK(""http://x"")","'+1","'-2","'@SUM(A1)","Trust","3","-1"`
+    );
   });
 });

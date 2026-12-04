@@ -444,7 +444,10 @@ func (a *Agent) discover() {
 	for i := range joins {
 		j := joins[i]
 		key := "join:" + j.Inviter.Node
-		if a.links[j.Inviter.Node] != nil || a.dialing[key] || !a.dueLocked(key) {
+		// also while already linked (another shared project): the invitation
+		// travels in the handshake of a new connection, which then makes way
+		// for the existing link
+		if a.dialing[key] || !a.dueLocked(key) {
 			continue
 		}
 		if _, ok := online[j.Inviter.Addr]; ok {
@@ -581,15 +584,17 @@ func (a *Agent) authorize(ctx context.Context, peer helloInfo) (json.RawMessage,
 	a.mu.Lock()
 	pub := a.pubOfLocked(peer.Node)
 	a.mu.Unlock()
-	if pub != "" {
-		if pub != peer.Pub {
-			return nil, errors.New("key differs from the roster")
-		}
-		return nil, nil
+	if pub != "" && pub != peer.Pub {
+		return nil, errors.New("key differs from the roster")
 	}
 	if len(peer.Invite) == 0 {
+		if pub != "" {
+			return nil, nil
+		}
 		return nil, errors.New("not a member of a shared project")
 	}
+	// a node presenting an invitation (also a member of another shared
+	// project): PHP checks it and adds the node to that project
 	welcome, err := a.opt.Store.Join(ctx, JoinRequest{Node: peer.Node, Pub: peer.Pub, Name: peer.Name, Addr: peer.Addr, DNS: peer.DNS, Invite: peer.Invite})
 	if err != nil {
 		if errors.Is(err, ErrRejected) {

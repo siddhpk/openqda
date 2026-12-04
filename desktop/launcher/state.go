@@ -12,8 +12,9 @@ type AppState struct {
 	Sharing struct {
 		Mode string `json:"mode"`
 	} `json:"sharing"`
-	Autostart bool   `json:"autostart"`
-	Shutdown  string `json:"shutdown"`
+	Autostart  bool   `json:"autostart"`
+	Shutdown   string `json:"shutdown"`
+	ShowWindow string `json:"show_window"`
 }
 
 func ReadAppState(path string) AppState {

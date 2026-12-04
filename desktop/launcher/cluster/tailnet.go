@@ -40,6 +40,7 @@ var ErrOtherNetwork = errors.New("this computer is already connected to another 
 // TailnetStatus is what the Collaboration page shows about the connection.
 type TailnetStatus struct {
 	Configured bool     `json:"configured"`
+	SignedIn   bool     `json:"signed_in"`
 	Started    bool     `json:"started"`
 	State      string   `json:"state"`
 	AuthURL    string   `json:"auth_url,omitempty"`
@@ -56,7 +57,13 @@ var hostClean = regexp.MustCompile(`[^a-z0-9-]+`)
 // DefaultHostname derives "openqda-<computer name>".
 func DefaultHostname() string {
 	h, _ := os.Hostname()
-	h = strings.Trim(hostClean.ReplaceAllString(strings.ToLower(h), "-"), "-")
+	return hostnameFor(h)
+}
+
+func hostnameFor(h string) string {
+	// macOS reports "Name-MacBook-Pro.local"
+	h = strings.TrimSuffix(strings.ToLower(h), ".local")
+	h = strings.Trim(hostClean.ReplaceAllString(h, "-"), "-")
 	if h == "" {
 		h = "laptop"
 	}
@@ -71,11 +78,32 @@ func init() {
 	envknob.SetNoLogsNoSupport()
 }
 
-// Configured reports whether this computer has joined a network before
-// (the node starts again by itself on the next launch).
+// Configured reports whether this computer has saved Tailscale state (the
+// node starts again by itself on the next launch). The state file appears
+// with the first connection attempt, before anyone signed in.
 func (t *Tailnet) Configured() bool {
 	_, err := os.Stat(filepath.Join(t.Dir, "tailscaled.state"))
 	return err == nil
+}
+
+// signedInMarker is written once the node has been connected (Running); it
+// lives in Dir, so signing out or joining with a key removes it.
+const signedInMarker = "openqda-signed-in"
+
+// SignedIn reports whether this computer's node has been connected to a
+// network before: it only needs to reconnect, not a new sign-in.
+func (t *Tailnet) SignedIn() bool {
+	_, err := os.Stat(filepath.Join(t.Dir, signedInMarker))
+	return err == nil
+}
+
+func (t *Tailnet) markSignedIn() {
+	if t.SignedIn() {
+		return
+	}
+	if err := os.WriteFile(filepath.Join(t.Dir, signedInMarker), []byte("1\n"), 0o600); err != nil {
+		t.logf("could not remember the sign-in: %v", err)
+	}
 }
 
 func (t *Tailnet) logf(format string, args ...any) {
@@ -272,9 +300,14 @@ func (t *Tailnet) Status(ctx context.Context) TailnetStatus {
 	t.mu.Unlock()
 	st, err := t.fullStatus(ctx)
 	if err != nil {
+		out.SignedIn = t.SignedIn()
 		return out
 	}
 	out.State = st.BackendState
+	if st.BackendState == ipn.Running.String() {
+		t.markSignedIn()
+	}
+	out.SignedIn = t.SignedIn()
 	out.AuthURL = st.AuthURL
 	if st.CurrentTailnet != nil {
 		out.Tailnet = st.CurrentTailnet.Name

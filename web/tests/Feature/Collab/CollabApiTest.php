@@ -195,7 +195,10 @@ class CollabApiTest extends CollabTestCase
         $this->on('bob');
         $user = User::factory()->create();
         $this->tailnetState = 'NeedsLogin';
-        $this->assertSame('needs_signin', Invites::accept($user->id, $text)['status']);
+        $this->tailnetSignedIn = false;
+        $r = Invites::accept($user->id, $text);
+        $this->assertSame('needs_connection', $r['status']);
+        $this->assertSame('signin', $r['reason']);
         $this->assertSame([], Invites::pendingJoins());
     }
 

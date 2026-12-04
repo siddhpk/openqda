@@ -1,9 +1,10 @@
 // Command OpenQDA is the launcher of the OpenQDA laptop edition.
 //
-// Double-click: start OpenQDA and open its window on Windows, or the default
-// browser on other platforms. Starting it again opens the existing session.
+// Double-click: start OpenQDA and open its window (Windows and macOS; a
+// notification-area or menu-bar icon stays while it runs), or the default
+// browser on Linux. Starting it again opens the existing session.
 //
-//	OpenQDA --background   start without opening the browser (autostart)
+//	OpenQDA --background   start without opening a window (autostart)
 //	OpenQDA --stop         shut a running OpenQDA down
 //	OpenQDA --data DIR     use another data folder (default: per-user folder)
 package main
@@ -12,13 +13,9 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"runtime"
-	"strings"
 	"syscall"
 	"time"
 )
@@ -44,13 +41,17 @@ func main() {
 		}
 		return
 	}
-	if err := run(*background, *stop, *dataDir); err != nil {
-		if *stop {
-			fmt.Fprintln(os.Stderr, "OpenQDA:", err)
+	if *stop {
+		if err := run(false, true, *dataDir); err != nil {
 			showMessage("OpenQDA could not stop.\n\n" + err.Error())
-		} else {
-			ShowError(err.Error())
+			os.Exit(1)
 		}
+		return
+	}
+	// macOS: the menu bar and the window need the main thread, so OpenQDA
+	// itself runs next to them (elsewhere runUI simply calls the function)
+	if err := runUI(func() error { return run(*background, false, *dataDir) }); err != nil {
+		ShowError(err.Error())
 		os.Exit(1)
 	}
 }
@@ -91,11 +92,22 @@ func run(background, stop bool, dataDir string) error {
 	if AlreadyRunning(cfg) {
 		logf("already running, opening OpenQDA")
 		if !background {
-			return startAppWindow(exe, layout, fmt.Sprintf("http://127.0.0.1:%d", cfg.LocalPort), true, nil)
+			return showExistingApp(exe, layout, fmt.Sprintf("http://127.0.0.1:%d", cfg.LocalPort))
 		}
 		return nil
 	}
 	logf("starting OpenQDA %s (data: %s, first start: %v)", version, layout.Data, created)
+	// exit requests (tray, menu bar, macOS Quit) wait here until OpenQDA runs
+	trayExit := make(chan struct{}, 1)
+	requestExit := func() {
+		select {
+		case trayExit <- struct{}{}:
+		default:
+		}
+	}
+	// the menu-bar icon (macOS) shows that OpenQDA is starting
+	uiStarting(layout.Root, layout.Data, requestExit)
+	initialShow := ReadAppState(statePath).ShowWindow
 
 	env, warnings := AppEnv(layout, cfg)
 	for _, w := range warnings {
@@ -139,18 +151,11 @@ func run(background, stop bool, dataDir string) error {
 	logf("listening on %s", server.LocalURL())
 	collab.start()
 
-	trayExit := make(chan struct{}, 1)
-	requestExit := func() {
-		select {
-		case trayExit <- struct{}{}:
-		default:
-		}
-	}
 	trayWarning := func(err error) {
 		logf("warning: system tray: %v", err)
-		go showMessage("The OpenQDA system tray icon is unavailable. Use Stop OpenQDA in the Start menu or the Sharing page to exit.\n\n" + err.Error())
+		go showMessage("The OpenQDA " + trayName + " is unavailable. " + exitHint + "\n\n" + err.Error())
 	}
-	closeTray, err := startTray(layout.Root, func() {
+	openWindow := func() {
 		if err := startAppWindow(exe, layout, server.LocalURL(), false, func(err error) {
 			logf("warning: could not open the window: %v", err)
 			showMessage("OpenQDA could not open its window.\n\n" + err.Error())
@@ -158,7 +163,8 @@ func run(background, stop bool, dataDir string) error {
 			logf("warning: could not open the window: %v", err)
 			showMessage("OpenQDA could not open its window.\n\n" + err.Error())
 		}
-	}, requestExit, trayWarning)
+	}
+	closeTray, err := startTray(layout.Root, openWindow, requestExit, trayWarning)
 	if err != nil {
 		trayWarning(err)
 	}
@@ -175,7 +181,7 @@ func run(background, stop bool, dataDir string) error {
 		}
 	}
 
-	err = supervise(server, layout, exe, statePath, autostart, started, initialShutdown, trayExit, logf)
+	err = supervise(server, layout, exe, statePath, autostart, started, initialShutdown, initialShow, trayExit, openWindow, logf)
 	if err := closeAppWindow(layout.Data); err != nil {
 		logf("warning: could not close the window: %v", err)
 	}
@@ -183,7 +189,8 @@ func run(background, stop bool, dataDir string) error {
 	return err
 }
 
-func supervise(server *Server, layout Layout, exe, statePath string, autostart bool, started time.Time, initialShutdown string, trayExit <-chan struct{}, logf func(string, ...any)) error {
+func supervise(server *Server, layout Layout, exe, statePath string, autostart bool, started time.Time, initialShutdown, lastShow string,
+	trayExit <-chan struct{}, openWindow func(), logf func(string, ...any)) error {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(signals)
@@ -232,6 +239,11 @@ func supervise(server *Server, layout Layout, exe, statePath string, autostart b
 				shutdown(state)
 				return nil
 			}
+			// OpenQDA started a second time (macOS): open the window here
+			if state.ShowWindow != "" && state.ShowWindow != lastShow {
+				lastShow = state.ShowWindow
+				go openWindow()
+			}
 			if wantLAN := state.Sharing.Mode == "lan"; wantLAN != server.LAN() {
 				logf("sharing on this network: %v, restarting the web server", wantLAN)
 				server.Stop()
@@ -254,6 +266,18 @@ func supervise(server *Server, layout Layout, exe, statePath string, autostart b
 
 // RequestShutdown asks a running launcher to stop (it checks every 2 s).
 func RequestShutdown(path string) error {
+	return stampState(path, "shutdown")
+}
+
+// RequestShowWindow asks a running launcher to open its window (it checks
+// every 2 s). Used by a second start on macOS, where the window lives in the
+// first process.
+func RequestShowWindow(path string) error {
+	return stampState(path, "show_window")
+}
+
+// stampState sets key in state.json to the current time, keeping the rest.
+func stampState(path, key string) error {
 	data := map[string]any{}
 	raw, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
@@ -267,7 +291,7 @@ func RequestShutdown(path string) error {
 			return fmt.Errorf("read shutdown state: expected a JSON object")
 		}
 	}
-	data["shutdown"] = time.Now().UTC().Format(time.RFC3339Nano)
+	data[key] = time.Now().UTC().Format(time.RFC3339Nano)
 	out, err := json.MarshalIndent(data, "", "    ")
 	if err != nil {
 		return err
@@ -277,26 +301,5 @@ func RequestShutdown(path string) error {
 
 // ShowError tells the user what went wrong; there is no console window.
 func ShowError(msg string) {
-	fmt.Fprintln(os.Stderr, "OpenQDA:", msg)
 	showMessage("OpenQDA could not start.\n\n" + msg)
-}
-
-func showMessage(text string) {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "windows":
-		ps := "Add-Type -AssemblyName PresentationFramework; [System.Windows.MessageBox]::Show($env:OPENQDA_MESSAGE, 'OpenQDA') | Out-Null"
-		cmd = exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", ps)
-	case "darwin":
-		cmd = exec.Command("osascript", "-e", `display alert "OpenQDA" message (system attribute "OPENQDA_MESSAGE") as critical`)
-	default:
-		if _, err := exec.LookPath("zenity"); err != nil {
-			return
-		}
-		cmd = exec.Command("zenity", "--error", "--title=OpenQDA", "--text="+strings.ReplaceAll(text, "&", "and"))
-	}
-	cmd.Env = append(os.Environ(), "OPENQDA_MESSAGE="+text)
-	cmd.Stdout = io.Discard
-	hideWindow(cmd)
-	_ = cmd.Run()
 }

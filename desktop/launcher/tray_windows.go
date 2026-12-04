@@ -157,6 +157,9 @@ func trayWindowProc(hwnd uintptr, message uint32, wparam, lparam uintptr) uintpt
 	return result
 }
 
+// uiStarting shows that OpenQDA is starting (macOS menu bar only).
+func uiStarting(_, _ string, _ func()) {}
+
 func startTray(root string, open, exit func(), report func(error)) (func(), error) {
 	ready := make(chan trayResult, 1)
 	done := make(chan struct{})

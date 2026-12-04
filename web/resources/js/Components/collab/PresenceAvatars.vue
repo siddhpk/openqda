@@ -11,7 +11,7 @@
       :title="title(p)"
       class="relative h-7 w-7 rounded-full text-[10px] font-semibold text-white flex items-center justify-center ring-2 ring-background"
       :class="p.idle && 'opacity-60'"
-      :style="{ background: p.color || '#2563eb' }"
+      :style="{ background: safeColor(p.color) }"
     >
       {{ initials(p.name) }}
       <span
@@ -24,6 +24,10 @@
 
 <script setup>
 defineProps({ people: { type: Array, default: () => [] } });
+
+// colors arrive from other laptops: only plain hex colors reach the style
+const safeColor = (c) =>
+  typeof c === 'string' && /^#[0-9a-f]{3,8}$/i.test(c) ? c : '#2563eb';
 
 const initials = (name = '') =>
   name

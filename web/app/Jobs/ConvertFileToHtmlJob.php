@@ -6,6 +6,7 @@ use App\Events\ConversionCompleted;
 use App\Events\ConversionFailed;
 use App\Models\SourceStatus;
 use App\Services\Desktop\DocumentConverter;
+use App\Services\Qda\HtmlSanitizer;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -104,6 +105,8 @@ class ConvertFileToHtmlJob implements ShouldQueue
             // Remove <style></style> tags and their content
             // this gave a weird layout on the whole coding page
             $htmlContent = preg_replace('/<style[^>]*>.*?<\/style>/is', '', $htmlContent);
+            // documents come from anywhere (and reach every collaborator): keep only text structure
+            $htmlContent = HtmlSanitizer::clean((string) $htmlContent);
 
             // attempt to wrap as json to verify valid html and encoding
             $testJson = json_encode(['html' => $htmlContent]);

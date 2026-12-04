@@ -11,7 +11,7 @@
 
 
         <!-- Scripts -->
-        @routes
+        @routes(null, \Illuminate\Support\Facades\Vite::cspNonce())
         @vite(['resources/js/app.js', "resources/js/Pages/{$page['component']}.vue"])
         @inertiaHead
     </head>

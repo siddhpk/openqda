@@ -29,11 +29,7 @@
                 class="inline-block w-2 h-2 rounded-full"
                 :class="connected ? 'bg-green-600' : 'bg-foreground/40'"
               />
-              {{
-                connected
-                  ? `Connected to Tailscale as ${d.tailscale.user || d.tailscale.dns}`
-                  : 'Not connected yet: the first step of either button signs you in.'
-              }}
+              {{ connectionText }}
             </p>
           </template>
           <p v-else class="text-amber-700">
@@ -163,12 +159,26 @@ import TailscaleCard from './collab/TailscaleCard.vue';
 import CollabProjectCard from './collab/CollabProjectCard.vue';
 import CollabWizard from './collab/CollabWizard.vue';
 import { useCollab } from '../domain/collab/useCollab.js';
+import { connectionState } from '../domain/collab/connection.js';
 
 const props = defineProps({ initial: { type: Object, required: true } });
 const collab = useCollab(props.initial);
 const { busy, error, authUrl } = collab;
 const d = computed(() => collab.data.value ?? props.initial);
-const connected = computed(() => d.value.tailscale?.state === 'Running');
+const connection = computed(() => connectionState(d.value.tailscale));
+const connected = computed(() => connection.value === 'connected');
+const connectionText = computed(
+  () =>
+    ({
+      connected: `Connected to Tailscale as ${d.value.tailscale?.user || d.value.tailscale?.dns}`,
+      starting: 'Reconnecting to Tailscale…',
+      paused:
+        'Disconnected from Tailscale: reconnect under Connection and settings (no new sign-in).',
+      approval: 'Waiting for the Tailscale network to approve this computer.',
+      unavailable: 'The collaboration service is not running. Restart OpenQDA.',
+    })[connection.value] ??
+    'Not connected yet: the first step of either button signs you in.'
+);
 const name = ref(props.initial.name ?? '');
 
 // one guided dialog for inviting and joining

@@ -64,13 +64,32 @@ and for one laptop. The key belongs to the project invitation, not to a person.
 
 **The invited person:** install OpenQDA, create a local account, open **Collaboration**, paste the invitation
 and press **Join**. With a key, OpenQDA joins the team network by itself. If the computer is in another
-Tailscale network, OpenQDA asks before it moves. The project appears as soon as the inviting laptop is online.
-A later invitation to someone already in the network needs no key.
+Tailscale network, or was set up for one before, OpenQDA asks before it moves (a key never replaces a saved
+identity without asking). The project appears as soon as the inviting laptop is online. A later invitation to
+someone already in the network needs no key.
 
-Under **Connection and settings**, **Disconnect** pauses the embedded node without signing it out; **Connect to
-Tailscale** resumes the saved identity, and OpenQDA also reconnects on restart. While the node is started,
-**Sign out and forget this device** removes the saved identity and is intended for leaving or switching networks.
-Reconnecting after signing out may create a new Tailscale device.
+Tailscale is set up once per computer, not per OpenQDA account: a second account on the same computer joins
+without signing in again. When something is still missing, the dialog says what and continues by itself:
+
+| The dialog shows | Why | What happens |
+|---|---|---|
+| *Reconnecting…* | this computer signed in before; OpenQDA is starting its connection (for example right after launch) | joining continues once connected; no sign-in |
+| *Reconnect* | it was disconnected under *Connection and settings* | one click; no sign-in |
+| *Waiting for approval* | the network requires its admin to approve new devices | joining continues once approved |
+| *Sign in* | Tailscale was never set up on this computer (or it was signed out) | sign in once with your own account. OpenQDA joins as its own device, so also sign in if the Tailscale app on the computer is already connected |
+| *Sign out and sign in with my account* | the computer joined a team network with a key, so it is tagged and belongs to that network; only a person can accept a shared computer | sign out, then sign in as yourself |
+| *Join again* | the invitation needs the inviter's network, which you join by accepting their Tailscale e-mail invitation | accept it, connect, then join again |
+
+One account at a time can join a given project on a computer. The name collaborators see is the computer's
+chosen name (*Name shown to collaborators*) or else the account's own name.
+
+**Joining again after leaving:** leaving keeps the copy as an ordinary project. To receive the project again, delete
+that copy first (export anything you want to keep), then join with a new invitation.
+
+Under **Connection and settings**, **Disconnect** pauses the embedded node without signing it out; **Reconnect**
+resumes the saved identity, and OpenQDA also reconnects on restart. **Sign out and forget this device** removes the
+saved identity (also while disconnected) and is intended for leaving or switching networks. Reconnecting after
+signing out may create a new Tailscale device.
 
 ## Roles
 

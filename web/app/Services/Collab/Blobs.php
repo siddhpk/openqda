@@ -2,6 +2,7 @@
 
 namespace App\Services\Collab;
 
+use App\Support\StoragePaths;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -16,9 +17,43 @@ use Illuminate\Support\Str;
  */
 final class Blobs
 {
+    /**
+     * Document types a source file may have on this laptop. The extension
+     * comes from a collaborator, so anything else is stored as .bin (never
+     * as something a program would run).
+     */
+    public const EXTENSIONS = ['txt', 'docx', 'doc', 'odt', 'rtf', 'md', 'markdown', 'html', 'htm', 'pdf'];
+
     public static function dir(int $projectId): string
     {
         return storage_path("app/projects/{$projectId}/sources");
+    }
+
+    /** A safe file extension for a source file from a collaborator. */
+    public static function extension(?string $ext): string
+    {
+        $ext = strtolower((string) $ext);
+
+        return in_array($ext, self::EXTENSIONS, true) ? $ext : 'bin';
+    }
+
+    /**
+     * Where a replicated source's file is kept: projects/{project}/sources/{uuid}.{ext}.
+     * Null when the local id is not a uuid (it comes from a collaborator and
+     * must never steer the path) or the folder is not inside the storage.
+     */
+    public static function sourcePath(int $projectId, string $localId, string $ext): ?string
+    {
+        if (! Str::isUuid($localId)) {
+            return null;
+        }
+        $dir = self::dir($projectId);
+        if (! is_dir($dir)) {
+            mkdir($dir, 0o755, true);
+        }
+        $file = $localId.'.'.$ext;
+
+        return StoragePaths::isDirectChild($dir, $file) ? $dir.'/'.$file : null;
     }
 
     public static function htmlPath(string $sourceId): ?string
@@ -31,12 +66,12 @@ final class Blobs
     public static function fields(array $row): array
     {
         $out = [];
-        $upload = $row['upload_path'] ?? null;
+        $upload = StoragePaths::within($row['upload_path'] ?? null);
         if ($upload && is_file($upload)) {
             $out['_file'] = self::hash((string) $row['id'], 'file', $upload);
-            $out['_ext'] = strtolower(pathinfo($upload, PATHINFO_EXTENSION));
+            $out['_ext'] = self::extension(pathinfo($upload, PATHINFO_EXTENSION));
         }
-        $html = self::htmlPath((string) $row['id']);
+        $html = StoragePaths::within(self::htmlPath((string) $row['id']));
         if ($html && is_file($html)) {
             $out['_html'] = self::hash((string) $row['id'], 'html', $html);
         }
@@ -69,6 +104,7 @@ final class Blobs
         }
         foreach (DB::table('sources')->whereIn('project_id', $projects)->get(['id', 'upload_path']) as $s) {
             foreach (['file' => $s->upload_path, 'html' => self::htmlPath($s->id)] as $kind => $path) {
+                $path = StoragePaths::within($path);
                 if (! $path || ! is_file($path)) {
                     continue;
                 }
@@ -88,14 +124,13 @@ final class Blobs
         if (! $projectId) {
             return;
         }
-        $dir = self::dir($projectId);
         if (! empty($values['_ext'])) {
-            $path = "{$dir}/{$localId}.".preg_replace('/[^a-z0-9]/', '', strtolower($values['_ext']));
+            $path = self::sourcePath($projectId, $localId, self::extension($values['_ext']));
             DB::table('sources')->where('id', $localId)->update(['upload_path' => $path]);
         }
         if (! empty($values['_html'])) {
-            $path = "{$dir}/{$localId}.html";
-            if (is_file($path) && hash_file('sha256', $path) === $values['_html']) {
+            $path = self::sourcePath($projectId, $localId, 'html');
+            if ($path && is_file($path) && hash_file('sha256', $path) === $values['_html']) {
                 self::setConverted($localId, $path);
             }
         }
@@ -159,20 +194,14 @@ final class Blobs
                 if (! $local || ! $projectId) {
                     continue;
                 }
-                $dir = self::dir($projectId);
-                if (! is_dir($dir)) {
-                    mkdir($dir, 0o755, true);
-                }
-                if (($data['_file'] ?? null) === $sha) {
-                    $ext = preg_replace('/[^a-z0-9]/', '', strtolower($data['_ext'] ?? 'bin')) ?: 'bin';
-                    $path = "{$dir}/{$local}.{$ext}";
+                if (($data['_file'] ?? null) === $sha
+                    && ($path = self::sourcePath($projectId, $local, self::extension($data['_ext'] ?? null)))) {
                     copy($tmpPath, $path);
                     DB::table('sources')->where('id', $local)->update(['upload_path' => $path]);
                     self::hash($local, 'file', $path);
                     $placed++;
                 }
-                if (($data['_html'] ?? null) === $sha) {
-                    $path = "{$dir}/{$local}.html";
+                if (($data['_html'] ?? null) === $sha && ($path = self::sourcePath($projectId, $local, 'html'))) {
                     copy($tmpPath, $path);
                     self::setConverted($local, $path);
                     self::hash($local, 'html', $path);
@@ -193,7 +222,7 @@ final class Blobs
             if (! $shadow || $shadow->deleted || Roster::role($shadow->project_gid, $node) === null) {
                 continue;
             }
-            $path = $f->kind === 'file' ? DB::table('sources')->where('id', $f->source_id)->value('upload_path') : self::htmlPath($f->source_id);
+            $path = StoragePaths::within($f->kind === 'file' ? DB::table('sources')->where('id', $f->source_id)->value('upload_path') : self::htmlPath($f->source_id));
             if ($path && is_file($path) && hash_file('sha256', $path) === $sha) {
                 return $path;
             }

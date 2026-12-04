@@ -2,18 +2,25 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 	<key>CFBundleName</key><string>OpenQDA</string>
 	<key>CFBundleDisplayName</key><string>OpenQDA</string>
 	<key>CFBundleIdentifier</key><string>org.openqda.desktop</string>
+	<!-- three numbers (build.py: short_version); the full label is OpenQDAVersionLabel -->
 	<key>CFBundleVersion</key><string>@VERSION@</string>
 	<key>CFBundleShortVersionString</key><string>@VERSION@</string>
+	<key>OpenQDAVersionLabel</key><string>@LABEL@</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleExecutable</key><string>OpenQDA</string>
 	<key>CFBundleIconFile</key><string>OpenQDA</string>
 	<key>LSMinimumSystemVersion</key><string>12.0</string>
 	<key>LSArchitecturePriority</key><array><string>arm64</string></array>
-	<!-- runs in the background: no Dock icon; OpenQDA opens in the browser -->
+	<key>LSApplicationCategoryType</key><string>public.app-category.education</string>
+	<!-- a menu-bar app: the Dock icon appears while the OpenQDA window is open -->
 	<key>LSUIElement</key><true/>
 	<key>NSHighResolutionCapable</key><true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>OpenQDA connects to your collaborators' laptops and, if you choose, shares your OpenQDA on this network.</string>
+	<key>NSHumanReadableCopyright</key><string>OpenQDA, AGPL-3.0</string>
 </dict>
 </plist>

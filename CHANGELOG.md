@@ -99,6 +99,26 @@ module, an external service, or a mix of these.
 - **Docs:** [docs/installation/laptop-collaboration.md](docs/installation/laptop-collaboration.md),
   [docs/development/backend/laptop-cluster.md](docs/development/backend/laptop-cluster.md)
 
+### Laptop Edition and Collaboration: security, joining and macOS
+- **Security (collaboration).** A member's laptop can no longer choose file paths on another laptop: row ids must be
+  uuids, file types come from a fixed list of documents (else `.bin`), and files are written, hashed, served and
+  deleted only inside `storage/app/projects`. Ops never change, move or delete rows of another project, and
+  references stay inside the op's project.
+- **Security (documents).** Converted and edited document HTML is cleaned before it is stored
+  (`App\Services\Qda\HtmlSanitizer`, `symfony/html-sanitizer`); a source update stores only its edited text.
+  Every page gets `nosniff`, framing and referrer headers; the laptop edition adds a Content-Security-Policy
+  (`config/security.php`, `SECURITY_CSP`). Quill keeps only the highlighter's own classes; CSV exports neutralize
+  formulas.
+- **Windows launcher.** Dialogs, opening links and autostart use the Windows API instead of PowerShell, `rundll32`
+  and `reg.exe`, which antivirus software flags. Optional Authenticode signing in `build.py`.
+- **Joining a project.** A computer that is reconnecting, disconnected, waiting for approval, tagged or in another
+  network gets the matching message and action instead of a sign-in loop; a key never replaces a saved identity
+  without asking. Also fixed: a second invitation between laptops that already share a project, joining again after
+  leaving (once the old copy is deleted), one account's join cancelling another's, and the joining account's name.
+- **macOS.** A menu-bar icon and a native window (WKWebView with popups, dialogs, uploads, downloads and the Edit
+  menu), quitting from the menu bar or Command-Q, the PHP runtime in `Contents/Helpers`, valid bundle versions,
+  and optional Developer ID signing and notarization.
+
 ### Core fixes and settings
 - Text can be selected for coding on phones and tablets (long press no longer cancels the selection; the *Menu*
   button keeps it). (c3cc2c1)

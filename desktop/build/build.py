@@ -11,7 +11,16 @@ PHP 8.2+ with the openssl and zip extensions and Composer 2, Node 20.19+ or
 22.12+ with npm (not needed with --reuse-frontend), Go 1.21+ (it downloads
 the version in desktop/launcher/go.mod by itself), git (for the version label); for the
 Windows installer also NSIS 3 (makensis; available for Windows, macOS and
-Linux), for macOS the Xcode command line tools (codesign, hdiutil).
+Linux), for macOS the Xcode command line tools (clang for the menu-bar icon
+and window, codesign, hdiutil). The macOS app is built on a Mac; elsewhere it
+gets no native window and opens the browser.
+
+Optional signing (without it: unsigned on Windows, ad hoc on macOS):
+    OPENQDA_WINDOWS_SIGN_CERT (.pfx), OPENQDA_WINDOWS_SIGN_PASSWORD,
+    OPENQDA_WINDOWS_TIMESTAMP_URL        Authenticode with signtool
+    OPENQDA_MACOS_SIGN_IDENTITY          "Developer ID Application: ..."
+    OPENQDA_MACOS_ENTITLEMENTS           default desktop/installer/entitlements.plist
+    OPENQDA_NOTARY_PROFILE               notarytool keychain profile (notarize + staple)
 
 The runtime (FrankenPHP: web server + PHP) is downloaded from its GitHub
 release and checked against the SHA-256 sums pinned below. Nothing else is
@@ -247,8 +256,17 @@ def build_launcher(target: str, out: Path, version: str) -> None:
     if goos == "windows":
         flags += " -H=windowsgui"
     go = find_tool("go")
-    run([go, "build", "-trimpath", "-ldflags", flags, "-o", str(out), "."], cwd=DESKTOP / "launcher",
-        env={"GOOS": goos, "GOARCH": goarch, "CGO_ENABLED": "0"})
+    env = {"GOOS": goos, "GOARCH": goarch, "CGO_ENABLED": "0"}
+    if goos == "darwin":
+        if platform.system() == "Darwin":
+            # the menu-bar icon and the window are AppKit/WebKit code (cgo)
+            env.update({"CGO_ENABLED": "1", "MACOSX_DEPLOYMENT_TARGET": "12.0",
+                        "CGO_CFLAGS": "-mmacosx-version-min=12.0", "CGO_LDFLAGS": "-mmacosx-version-min=12.0"})
+            if platform.machine() != "arm64":
+                env["CC"] = "clang -arch arm64"
+        else:
+            log("warning: not building on a Mac, so the launcher has no menu-bar icon or window (it opens the browser)")
+    run([go, "build", "-trimpath", "-ldflags", flags, "-o", str(out), "."], cwd=DESKTOP / "launcher", env=env)
 
 
 def install_runtime(target: str, runtime_dir: Path) -> None:
@@ -277,8 +295,29 @@ def install_runtime(target: str, runtime_dir: Path) -> None:
 
 def numeric_version(version: str) -> str:
     """Windows file versions must be four numbers: 1.0.8-desktop.1 -> 1.0.8.0"""
+    return short_version(version) + ".0"
+
+
+def short_version(version: str) -> str:
+    """Three numbers, as macOS bundle versions need: 1.0.7-20-g98afeda -> 1.0.7"""
     parts = [int(p) for p in re.findall(r"\d+", version.split("-")[0])][:3]
-    return ".".join(str(p) for p in (parts + [0, 0, 0])[:3]) + ".0"
+    return ".".join(str(p) for p in (parts + [0, 0, 0])[:3])
+
+
+def sign_windows(files: list[Path]) -> None:
+    """Optional Authenticode signature (what removes the SmartScreen warning):
+    OPENQDA_WINDOWS_SIGN_CERT is a .pfx file, OPENQDA_WINDOWS_SIGN_PASSWORD its
+    password, OPENQDA_WINDOWS_TIMESTAMP_URL the timestamp server."""
+    cert = os.environ.get("OPENQDA_WINDOWS_SIGN_CERT")
+    if not cert:
+        return
+    signtool = shutil.which("signtool") or sys.exit("OPENQDA_WINDOWS_SIGN_CERT is set, but signtool (Windows SDK) was not found")
+    stamp = os.environ.get("OPENQDA_WINDOWS_TIMESTAMP_URL", "http://timestamp.digicert.com")
+    cmd = [signtool, "sign", "/fd", "sha256", "/td", "sha256", "/tr", stamp, "/f", cert]
+    password = os.environ.get("OPENQDA_WINDOWS_SIGN_PASSWORD")
+    for f in files:
+        log(f"sign {f.name} with {Path(cert).name}")  # never the password
+        subprocess.run(cmd + (["/p", password] if password else []) + [str(f)], check=True)
 
 
 def package_windows(stage: Path, version: str) -> Path:
@@ -286,19 +325,61 @@ def package_windows(stage: Path, version: str) -> Path:
     DIST.mkdir(parents=True, exist_ok=True)
     out = DIST / f"OpenQDA-Setup-{version}.exe"
     size_kb = sum(f.stat().st_size for f in stage.rglob("*") if f.is_file()) // 1024
+    sign_windows([stage / "OpenQDA.exe"])
     run([makensis, "-V2", f"-DAPP_VERSION={version}", f"-DVI_VERSION={numeric_version(version)}", f"-DINSTALL_SIZE_KB={size_kb}",
          f"-DSOURCE_DIR={stage}", f"-DASSETS_DIR={DESKTOP / 'assets'}", f"-DOUT_FILE={out}",
          str(DESKTOP / "installer" / "openqda.nsi")])
+    sign_windows([out])
     return out
 
 
-def package_macos(bundle: Path, version: str) -> Path:
-    plist = (DESKTOP / "installer" / "Info.plist").read_text().replace("@VERSION@", version)
+def stage_macos_bundle(bundle: Path, version: str) -> None:
+    """Info.plist and icons belong to the bundle, also for --no-package."""
+    plist = (DESKTOP / "installer" / "Info.plist").read_text()
+    for key, value in (("@VERSION@", short_version(version)), ("@LABEL@", version)):
+        plist = plist.replace(key, value.replace("&", "&amp;").replace("<", "&lt;"))
     (bundle / "Contents" / "Info.plist").write_text(plist)
-    shutil.copy2(DESKTOP / "assets" / "openqda.icns", bundle / "Contents" / "Resources" / "OpenQDA.icns")
+    resources = bundle / "Contents" / "Resources"
+    shutil.copy2(DESKTOP / "assets" / "openqda.icns", resources / "OpenQDA.icns")
+    # optional monochrome menu-bar icon; without it the launcher uses a system symbol
+    template = DESKTOP / "assets" / "openqdaTemplate.png"
+    if template.is_file():
+        shutil.copy2(template, resources / "openqdaTemplate.png")
+
+
+def sign_macos(bundle: Path) -> None:
+    """Sign inside out (never --deep): the PHP runtime, the launcher, the bundle.
+    OPENQDA_MACOS_SIGN_IDENTITY names a Developer ID certificate; without it the
+    signature is ad hoc, which Apple silicon requires for any program."""
+    identity = os.environ.get("OPENQDA_MACOS_SIGN_IDENTITY", "-")
+    entitlements = os.environ.get("OPENQDA_MACOS_ENTITLEMENTS", str(DESKTOP / "installer" / "entitlements.plist"))
+    base = ["codesign", "--force", "--sign", identity]
+    if identity != "-":
+        # hardened runtime, as notarization requires; PHP's PCRE JIT needs allow-jit
+        base += ["--options", "runtime", "--timestamp", "--entitlements", entitlements]
+    for path in (bundle / "Contents" / "Helpers" / "frankenphp", bundle / "Contents" / "MacOS" / "OpenQDA", bundle):
+        run(base + [str(path)])
+    run(["codesign", "--verify", "--strict", "--verbose=2", str(bundle)])
+
+
+def notarize_macos(dmg: Path) -> None:
+    """Optional: OPENQDA_NOTARY_PROFILE names a notarytool keychain profile
+    (xcrun notarytool store-credentials). Needs a Developer ID signature."""
+    identity = os.environ.get("OPENQDA_MACOS_SIGN_IDENTITY", "-")
+    if identity != "-":
+        run(["codesign", "--force", "--sign", identity, "--timestamp", str(dmg)])
+    profile = os.environ.get("OPENQDA_NOTARY_PROFILE")
+    if not profile:
+        return
+    if identity == "-":
+        sys.exit("OPENQDA_NOTARY_PROFILE needs a Developer ID signature: set OPENQDA_MACOS_SIGN_IDENTITY")
+    run(["xcrun", "notarytool", "submit", str(dmg), "--keychain-profile", profile, "--wait"])
+    run(["xcrun", "stapler", "staple", str(dmg)])
+
+
+def package_macos(bundle: Path, version: str) -> Path:
     if shutil.which("codesign"):
-        # ad-hoc signature: required for native code on Apple silicon (not notarized)
-        run(["codesign", "--force", "--deep", "--sign", "-", str(bundle)])
+        sign_macos(bundle)
     DIST.mkdir(parents=True, exist_ok=True)
     out = DIST / f"OpenQDA-{version}-macos-arm64.dmg"
     if not shutil.which("hdiutil"):
@@ -313,6 +394,7 @@ def package_macos(bundle: Path, version: str) -> Path:
     if out.exists():
         out.unlink()
     run(["hdiutil", "create", "-volname", "OpenQDA", "-srcfolder", str(dmg_root), "-ov", "-format", "UDZO", str(out)])
+    notarize_macos(out)
     return out
 
 
@@ -404,6 +486,13 @@ def check_prerequisites(target: str, frontend: bool, package: bool, git_label: b
                              ("hdiutil", "no .dmg is made; the .app stays in the stage folder")):
             exe = shutil.which(name)
             report("ok" if exe else "warning", name, exe or f"not found (Xcode command line tools); {effect}")
+    if target.startswith("macos"):
+        native = platform.system() == "Darwin" and shutil.which("clang")
+        report("ok" if native else "warning", "clang (menu-bar icon and window)",
+               shutil.which("clang") if native else "build on a Mac with the Xcode command line tools; otherwise the app opens the browser")
+    if package and target.startswith("windows") and os.environ.get("OPENQDA_WINDOWS_SIGN_CERT"):
+        exe = shutil.which("signtool")
+        report("ok" if exe else "MISSING", "signtool (OPENQDA_WINDOWS_SIGN_CERT is set)", exe or "install the Windows SDK")
     if git_label:
         tool("git", "git (version label; or pass --version)", ["--version"], required=False)
 
@@ -416,8 +505,10 @@ def check_prerequisites(target: str, frontend: bool, package: bool, git_label: b
         files += [DESKTOP / "assets" / "openqda.ico"]
     if package and target.startswith("windows"):
         files += [DESKTOP / "installer" / "openqda.nsi"]
-    if package and target.startswith("macos"):
+    if target.startswith("macos"):
         files += [DESKTOP / "installer" / "Info.plist", DESKTOP / "assets" / "openqda.icns"]
+    if package and target.startswith("macos") and os.environ.get("OPENQDA_MACOS_SIGN_IDENTITY", "-") != "-":
+        files += [Path(os.environ.get("OPENQDA_MACOS_ENTITLEMENTS", str(DESKTOP / "installer" / "entitlements.plist")))]
     absent = [f for f in files if not f.is_file()]
     for f in absent:
         report("MISSING", str(f.relative_to(ROOT)), "file not found")
@@ -467,9 +558,12 @@ def main() -> None:
 
     build_frontend(args.reuse_frontend)
     stage_app(root / "app")
-    install_runtime(target, root / "runtime")
+    # programs of a macOS bundle belong in Contents/Helpers (code signing), not Resources
+    install_runtime(target, top / "Contents" / "Helpers" if target.startswith("macos") else root / "runtime")
     build_launcher(target, launcher, version)
-    if target.startswith("linux"):
+    if target.startswith("macos"):
+        stage_macos_bundle(top, version)
+    elif target.startswith("linux"):
         shutil.copy2(DESKTOP / "assets" / "openqda.png", root / "openqda.png")
     elif target.startswith("windows"):
         shutil.copy2(DESKTOP / "assets" / "openqda.ico", root / "openqda.ico")

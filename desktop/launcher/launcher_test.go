@@ -58,6 +58,61 @@ func TestResolveLayoutFindsProgramFilesNextToExeAndInMacBundle(t *testing.T) {
 	}
 }
 
+func TestMacBundleKeepsProgramsInHelpers(t *testing.T) {
+	exe, root := fakeInstall(t, true)
+	l, _ := ResolveLayout(exe, t.TempDir())
+	if l.Runtime != filepath.Join(root, "runtime") {
+		t.Fatalf("without Helpers the runtime folder stays: %s", l.Runtime)
+	}
+	helpers := filepath.Join(filepath.Dir(root), "Helpers")
+	if err := os.MkdirAll(helpers, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(helpers, "frankenphp"), []byte("bin"), 0o755)
+	l, _ = ResolveLayout(exe, t.TempDir())
+	if l.Runtime != helpers || l.Binary("frankenphp") != filepath.Join(helpers, "frankenphp"+exeSuffix()) {
+		t.Fatalf("programs belong in Contents/Helpers: %+v", l)
+	}
+}
+
+func TestOnlyWebAddressesAreOpened(t *testing.T) {
+	for _, ok := range []string{"http://127.0.0.1:8765", "https://login.tailscale.com/a/x"} {
+		if err := checkWebAddress(ok); err != nil {
+			t.Fatalf("%s: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{`C:\Windows\System32\calc.exe`, "file:///etc/passwd", "javascript:alert(1)", "calc", "http://", ""} {
+		if checkWebAddress(bad) == nil {
+			t.Fatalf("%q must not be opened", bad)
+		}
+	}
+}
+
+func TestAutostartRefusesTemporaryMacLocations(t *testing.T) {
+	for _, bad := range []string{
+		"/Volumes/OpenQDA/OpenQDA.app/Contents/MacOS/OpenQDA",
+		"/private/var/folders/x/T/AppTranslocation/ABC/d/OpenQDA.app/Contents/MacOS/OpenQDA",
+	} {
+		if autostartPathProblem(bad) == nil {
+			t.Fatalf("%s is gone after the next sign-in", bad)
+		}
+	}
+	if err := autostartPathProblem("/Applications/OpenQDA.app/Contents/MacOS/OpenQDA"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestShowWindowRequestKeepsTheRestOfTheState(t *testing.T) {
+	path := writeTemp(t, `{"sharing":{"mode":"lan"},"autostart":true}`)
+	if err := RequestShowWindow(path); err != nil {
+		t.Fatal(err)
+	}
+	s := ReadAppState(path)
+	if s.ShowWindow == "" || s.Sharing.Mode != "lan" || !s.Autostart || s.Shutdown != "" {
+		t.Fatalf("unexpected state %+v", s)
+	}
+}
+
 func dirExists(p string) bool {
 	st, err := os.Stat(p)
 	return err == nil && st.IsDir()
@@ -264,7 +319,7 @@ func testShutdownStopsServerAndSharing(t *testing.T, viaTray bool) {
 	}
 	result := make(chan error, 1)
 	go func() {
-		result <- supervise(server, Layout{}, "", path, false, started, "", exit, t.Logf)
+		result <- supervise(server, Layout{}, "", path, false, started, "", "", exit, func() {}, t.Logf)
 	}()
 	select {
 	case err := <-result:

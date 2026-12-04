@@ -138,6 +138,22 @@ final class Collab
         return $first ?: (gethostname() ?: 'OpenQDA');
     }
 
+    /**
+     * The name collaborators see for a person acting on this computer: the
+     * computer's chosen name, otherwise that person's own account name (not
+     * the first account's, which is someone else on a shared laptop).
+     */
+    public static function personName(?int $userId): string
+    {
+        $name = self::setting('name');
+        if ($name) {
+            return $name;
+        }
+        $own = $userId ? DB::table('users')->where('id', $userId)->where('email', 'not like', '%@openqda.invalid')->value('name') : null;
+
+        return $own ?: self::displayName();
+    }
+
     /** A stable color for a person, from their global id. */
     public static function color(string $gid): string
     {

@@ -1,7 +1,7 @@
 # OpenQDA laptop edition
 
-OpenQDA as a normal program: install it and double-click it. On Windows it opens in an OpenQDA window; on macOS
-and Linux it opens in your browser.
+OpenQDA as a normal program: install it and double-click it. On Windows and macOS it opens in an OpenQDA window;
+on Linux it opens in your browser.
 There is no Docker, no WSL and no database server. Colleagues can join from anywhere through a link plus an
 access code, much like a remote-support tool, while your computer is on.
 
@@ -26,15 +26,19 @@ start it again.
 
 **First start** takes a few seconds while the database is created; then the window or browser opens
 `http://127.0.0.1:8765`. Register the first account. Confirmation e-mails are not needed in the laptop edition.
-Starting OpenQDA again while it runs opens the existing window on Windows or the browser on macOS and Linux.
+Starting OpenQDA again while it runs opens the existing window (the browser on Linux).
 
 **Stopping.** Closing the Windows window stops OpenQDA. You can also right-click the OpenQDA icon in the
 notification area (it may be under the `^` arrow) and select **Exit OpenQDA**, use *Stop OpenQDA* in the Start
-menu, or use the *Sharing & autocoding* page (globe icon) → **Shut down OpenQDA**. On macOS and Linux, closing
-the browser tab leaves OpenQDA running; use **Shut down OpenQDA** or `OpenQDA --stop` to stop it. Exiting
-disconnects collaborators and stops the local server. Background autostart does not open a window or browser tab.
+menu, or use the *Sharing & autocoding* page (globe icon) → **Shut down OpenQDA**. On macOS, OpenQDA has an icon
+in the menu bar (*Open OpenQDA*, *Show Data Folder*, *Quit OpenQDA*). Closing its window leaves OpenQDA running in
+the menu bar; choose **Quit OpenQDA** there or press **Command-Q** to stop it. On Linux, closing the browser tab
+leaves OpenQDA running; use **Shut down OpenQDA** or `OpenQDA --stop` to stop it. Exiting disconnects collaborators
+and stops the local server. Background autostart does not open a window or browser tab. On macOS, starting at sign-in
+works once OpenQDA runs from the *Applications* folder (not from the disk image).
 
-The Windows window requires the Microsoft Edge WebView2 Runtime and keeps a separate browser profile in the
+The macOS window uses the system's WebKit; downloads ask where to save, and links to other sites open in your
+browser. The Windows window requires the Microsoft Edge WebView2 Runtime and keeps a separate browser profile in the
 OpenQDA data folder. Sessions from your regular browser are not shared. If WebView2 is missing, install the
 runtime from Microsoft.
 
@@ -153,6 +157,19 @@ only the check, use `python desktop/build/build.py --check --target windows-x86_
 The script installs Composer dependencies in `web/vendor` if Ziggy is missing for the frontend build. It downloads
 FrankenPHP 1.13.5 from GitHub and checks it against pinned SHA-256 sums.
 
+The macOS app needs the Xcode command line tools (clang, codesign, hdiutil): the menu-bar icon and the window are
+AppKit code. The bundle keeps the PHP runtime in `Contents/Helpers` and is signed from the inside out.
+
+**Signing (optional).** Without it, the Windows installer is unsigned and the macOS app is signed ad hoc, so users
+see the warnings described above. Set these before running the script:
+
+| | |
+|---|---|
+| `OPENQDA_WINDOWS_SIGN_CERT`, `OPENQDA_WINDOWS_SIGN_PASSWORD` | a code-signing `.pfx`; `signtool` (Windows SDK) signs `OpenQDA.exe` and the setup file |
+| `OPENQDA_WINDOWS_TIMESTAMP_URL` | timestamp server (default DigiCert) |
+| `OPENQDA_MACOS_SIGN_IDENTITY` | `Developer ID Application: …`; signs with the hardened runtime and `desktop/installer/entitlements.plist` |
+| `OPENQDA_NOTARY_PROFILE` | a `xcrun notarytool store-credentials` profile; the `.dmg` is then notarized and stapled |
+
 ## How it works
 
 ```
@@ -179,13 +196,16 @@ the laptop edition (`OPENQDA_DESKTOP` unset) none of this is active.
 ## Known limitations
 
 - The installers are not code-signed or notarized, so users see the warnings described above.
-- On macOS and Linux there is no tray icon. Stop OpenQDA from the Sharing page.
+- On Linux there is no tray icon. Stop OpenQDA from the Sharing page.
 - The Reverb WebSocket server is not part of the laptop edition. Live updates between laptops come from the
   collaboration agent instead; people sharing one computer through a link see others' changes after a reload.
 - A computer belongs to one Tailscale network at a time; joining a project in another network moves OpenQDA
   there (it asks first).
 - Installed size is about 250–400 MB, mostly the PHP runtime.
-- Tested end to end in a browser on Linux and Windows. The macOS build comes from the same code and build script
-  but has not run on a Mac yet.
+- Tested end to end in a browser on Linux and Windows. The macOS window and menu bar
+  (`desktop/launcher/macapp_darwin.m`) are built only on a Mac (they need cgo); they have not been tested end to end
+  on a Mac yet. A macOS build made elsewhere falls back to opening the browser.
+- The launcher uses the Windows API directly for dialogs, links and autostart. It starts no PowerShell, `rundll32` or
+  `reg.exe`, which antivirus programs treat as suspicious in unsigned programs.
 - The Windows installer bundles Microsoft's Visual C++ runtime DLLs (14.51) next to PHP, so no separate
   *Visual C++ Redistributable* is needed.

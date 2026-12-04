@@ -19,6 +19,8 @@ import (
 //	                            collaboration); PHP serves nothing else there
 //
 // Visitors on shared/lan must enter the access code (app/Http/Middleware/DesktopGate).
+// Every response carries nosniff, frame and referrer headers; files from
+// storage/app/public are served sandboxed, so they can never act as a page.
 // /_live is the browsers' WebSocket to the node agent; it needs a token
 // that PHP issues only to sessions that passed the gate.
 func Caddyfile(l Layout, cfg Config, lan bool) string {
@@ -42,9 +44,16 @@ func Caddyfile(l Layout, cfg Config, lan bool) string {
 (openqda) {
 	root * "%s"
 	encode zstd br gzip
-	header -Server
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		X-Frame-Options SAMEORIGIN
+		Referrer-Policy same-origin
+	}
 	handle_path /storage/* {
 		root * "%s"
+		# public files are never run as a page of OpenQDA
+		header Content-Security-Policy "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; sandbox"
 		file_server
 	}
 	handle /_live {

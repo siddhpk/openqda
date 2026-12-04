@@ -52,6 +52,46 @@ func TestControlPausePreservesTailnetIdentity(t *testing.T) {
 	}
 }
 
+func TestHostnamesBecomeTailscaleDeviceNames(t *testing.T) {
+	for in, want := range map[string]string{
+		"Anna-MacBook-Pro.local": "openqda-anna-macbook-pro",
+		"DESKTOP-1A2B":           "openqda-desktop-1a2b",
+		"":                       "openqda-laptop",
+	} {
+		if got := hostnameFor(in); got != want {
+			t.Fatalf("%q: got %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestSignedInIsRememberedUntilTheIdentityIsRemoved(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "tailscale")
+	tn := &Tailnet{Dir: dir}
+	if tn.SignedIn() || tn.Status(context.Background()).SignedIn {
+		t.Fatal("a new computer has not signed in")
+	}
+	// the state file alone (written by the first connection attempt) is not a sign-in
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "tailscaled.state"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st := tn.Status(context.Background()); !st.Configured || st.SignedIn {
+		t.Fatalf("configured but not signed in expected: %+v", st)
+	}
+	tn.markSignedIn()
+	if st := tn.Status(context.Background()); !st.SignedIn || st.Started || st.State != "Stopped" {
+		t.Fatalf("a paused computer that signed in before: %+v", st)
+	}
+	if err := tn.Logout(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if tn.SignedIn() {
+		t.Fatal("signing out forgets the sign-in")
+	}
+}
+
 // ---- fakes ---------------------------------------------------------------
 
 // fakeRegistry is a pretend tailnet: every node gets a 100.64.x address
@@ -133,18 +173,19 @@ func (n *fakeNet) Self(context.Context) (string, string, error) {
 
 // fakeStore is a minimal PHP stand-in: an append-only op log per project.
 type fakeStore struct {
-	mu        sync.Mutex
-	roster    Roster
-	ops       map[string][]json.RawMessage
-	seen      map[string]bool
-	blobs     map[string][]byte
-	put       map[string][]byte
-	joinToken string
-	joinAdd   Member
-	joined    []int64
-	failed    []string
-	editors   []string
-	events    int
+	mu          sync.Mutex
+	roster      Roster
+	ops         map[string][]json.RawMessage
+	seen        map[string]bool
+	blobs       map[string][]byte
+	put         map[string][]byte
+	joinToken   string
+	joinProject string
+	joinAdd     Member
+	joined      []int64
+	failed      []string
+	editors     []string
+	events      int
 }
 
 func newStore(node, name string) *fakeStore {
@@ -283,7 +324,13 @@ func (s *fakeStore) Join(_ context.Context, req JoinRequest) (json.RawMessage, e
 	}
 	m := s.joinAdd
 	m.Node, m.Pub = req.Node, req.Pub
-	s.roster.Projects[0].Members = append(s.roster.Projects[0].Members, m)
+	i := 0
+	for k, p := range s.roster.Projects {
+		if p.Gid == s.joinProject {
+			i = k
+		}
+	}
+	s.roster.Projects[i].Members = append(s.roster.Projects[i].Members, m)
 	return json.RawMessage(`{"ok":true}`), nil
 }
 
@@ -536,6 +583,37 @@ func TestJoinWithInvite(t *testing.T) {
 	if n != 2 {
 		t.Fatalf("inviter roster should have 2 members, got %d", n)
 	}
+}
+
+func TestJoinWhileAlreadyLinkedForAnotherProject(t *testing.T) {
+	reg := newRegistry()
+	alice := newNode(t, reg, "100.64.0.1", "alice")
+	bob := newNode(t, reg, "100.64.0.2", "bob")
+	share(alice, bob)
+	alice.store.roster.Projects = append(alice.store.roster.Projects, RosterProject{Gid: "p2", Members: []Member{alice.member("primary")}})
+	alice.store.joinToken = "second"
+	alice.store.joinProject = "p2"
+	alice.store.joinAdd = Member{Name: "bob", Role: "assistant", Addr: bob.net.ip}
+	alice.start(t)
+	bob.start(t)
+	eventually(t, "link for p1", func() bool { return linked(alice, bob) && linked(bob, alice) })
+
+	bob.store.mu.Lock()
+	bob.store.roster.Joins = []PendingJoin{{ID: 9, Project: "p2", Inviter: alice.member("primary"), Invite: json.RawMessage(`{"token":"second"}`)}}
+	bob.store.mu.Unlock()
+	bob.agent.ReloadRoster()
+	eventually(t, "second join", func() bool {
+		bob.store.mu.Lock()
+		defer bob.store.mu.Unlock()
+		return len(bob.store.joined) == 1 && bob.store.joined[0] == 9
+	})
+	alice.store.mu.Lock()
+	n := len(alice.store.roster.Projects[1].Members)
+	alice.store.mu.Unlock()
+	if n != 2 {
+		t.Fatalf("p2 should have 2 members on the inviter, got %d", n)
+	}
+	eventually(t, "still linked", func() bool { return linked(alice, bob) && linked(bob, alice) })
 }
 
 func TestJoinWithWrongInviteIsReported(t *testing.T) {

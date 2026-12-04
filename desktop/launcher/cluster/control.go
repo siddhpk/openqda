@@ -88,10 +88,12 @@ func (c *Control) connect(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	st, err := c.Tailnet.Connect(ctx)
+	c.Agent.SetNetwork(c.Tailnet)
 	if err != nil {
 		st.Error = err.Error()
+		writeJSON(w, http.StatusBadGateway, st)
+		return
 	}
-	c.Agent.SetNetwork(c.Tailnet)
 	writeJSON(w, http.StatusOK, st)
 }
 

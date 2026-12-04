@@ -23,12 +23,13 @@ class UpdateSourceRequest extends FormRequest
     {
         return [
             'id' => ['required', 'string', 'exists:sources,id'],
-            'content' => ['required', 'array', function ($attribute, $value, $fail) {
-
-                // Check for malicious content
-                if (str_contains(strtolower($value['editorContent']), '<script') ||
-                    str_contains(strtolower($value['editorContent']), 'javascript:') ||
-                    preg_match('/on\w+\s*=/i', $value['editorContent'])) {
+            'content' => ['required', 'array'],
+            // only this text is stored, cleaned by App\Services\Qda\HtmlSanitizer;
+            // this check just tells the person why obvious script was refused
+            'content.editorContent' => ['required', 'string', function ($attribute, $value, $fail) {
+                if (str_contains(strtolower($value), '<script') ||
+                    str_contains(strtolower($value), 'javascript:') ||
+                    preg_match('/on\w+\s*=/i', $value)) {
                     $fail('The content contains potentially malicious code.');
                 }
             }],

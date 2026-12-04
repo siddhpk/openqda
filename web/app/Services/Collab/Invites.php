@@ -58,9 +58,11 @@ final class Invites
         if (! in_array($role, [ReviewPolicy::PRIMARY, ReviewPolicy::ASSISTANT], true)) {
             throw ValidationException::withMessages(['role' => 'Choose Primary or Assistant.']);
         }
-        $ts = ControlClient::status()['tailscale'] ?? [];
-        if (($ts['state'] ?? '') !== 'Running' || empty($ts['ip'])) {
-            throw ValidationException::withMessages(['invite' => 'Connect this computer to Tailscale first.']);
+        $ts = ControlClient::status()['tailscale'] ?? null;
+        $connection = Connection::of($ts);
+        if ($connection !== Connection::CONNECTED || empty($ts['ip'])) {
+            throw ValidationException::withMessages(['invite' => $connection === Connection::SIGNIN
+                ? 'Connect this computer to Tailscale first.' : Connection::message($connection)]);
         }
         $share = $keyMode === 'share' ? self::checkShareLink($shareLink) : null;
         $key = match ($keyMode) {
@@ -80,7 +82,7 @@ final class Invites
             'pn' => $project->name,
             'f' => $collab->founder,
             'fp' => $collab->founder_pub,
-            'i' => ['node' => $identity->node, 'pub' => $identity->pub, 'name' => Collab::displayName(), 'addr' => $ts['ip'], 'dns' => $ts['dns'] ?? ''],
+            'i' => ['node' => $identity->node, 'pub' => $identity->pub, 'name' => Collab::personName($userId), 'addr' => $ts['ip'], 'dns' => $ts['dns'] ?? ''],
             'tn' => $ts['tailnet'] ?? '',
             't' => self::b64url($token),
             'r' => $role,
@@ -149,7 +151,14 @@ final class Invites
     /**
      * Accept an invitation on this computer (the joining side).
      *
-     * @return array{status: string, current?: string, target?: string, message?: string}
+     * Statuses: waiting (the invitation is on its way to the inviter),
+     * needs_share (accept the shared computer), needs_connection (with a
+     * reason from Connection: sign in, reconnecting, paused, approval),
+     * needs_personal_account (a tagged device cannot accept a share),
+     * needs_network (accept the inviter's Tailscale invitation first) and
+     * needs_confirm (joining moves this computer to another network).
+     *
+     * @return array{status: string, reason?: string, current?: ?string, target?: string, message?: string}
      */
     public static function accept(int $userId, string $text, bool $moveNetwork = false): array
     {
@@ -157,30 +166,44 @@ final class Invites
         if (Collab::projectId($p['p'])) {
             throw ValidationException::withMessages(['invite' => 'This project is already on this computer.']);
         }
-        $ts = ControlClient::status()['tailscale'] ?? [];
-        $running = ($ts['state'] ?? '') === 'Running';
+        self::checkNotJoiningElsewhere($userId, $p['p']);
+        self::checkNoEarlierCopy($p['p']);
+        $ts = ControlClient::status()['tailscale'] ?? null;
+        $connection = Connection::of($ts);
+        $running = $connection === Connection::CONNECTED;
+        $signedIn = (bool) ($ts['signed_in'] ?? false) || $running;
+        $base = ['project' => $p['p'], 'inviter' => $p['i']['name']];
+
         if (($p['m'] ?? 'network') === 'share') {
             // your own account and network; the inviter shares their computer with you
             if (! $running) {
-                return ['status' => 'needs_signin',
-                    'message' => 'Connect OpenQDA to your own Tailscale account first (above), then join again.'];
+                return $base + ['status' => 'needs_connection', 'reason' => $connection, 'message' => Connection::message($connection)];
             }
             if (! empty($ts['tags'])) {
-                return ['status' => 'needs_signin', 'message' => 'Only a person can accept a shared computer: sign out, connect again with your own Tailscale account, then join.'];
+                return $base + ['status' => 'needs_personal_account', 'message' => 'This computer joined a team network with a key, so it '
+                    .'belongs to that network rather than to a person, and only a person can accept a shared computer. Sign out of '
+                    .'Tailscale here, sign in with your own account, then join.'];
             }
             self::storeJoin($userId, $p);
 
-            return ['status' => 'needs_share', 'share_link' => $p['sl'], 'project' => $p['p'], 'inviter' => $p['i']['name'],
+            return $base + ['status' => 'needs_share', 'share_link' => $p['sl'],
                 'message' => 'Open the share link from '.$p['i']['name'].' and press Accept. OpenQDA connects by itself afterwards.'];
         }
+
         $sameNetwork = $running && ($p['tn'] === '' || ($ts['tailnet'] ?? '') === $p['tn']);
         if (! $sameNetwork) {
             if (! $p['k']) {
-                return ['status' => 'needs_signin', 'target' => $p['tn'],
-                    'message' => 'Accept the Tailscale invitation from '.$p['i']['name'].', then connect this computer to Tailscale and join again.'];
+                if (! $running && $connection !== Connection::SIGNIN) {
+                    return $base + ['status' => 'needs_connection', 'reason' => $connection, 'target' => $p['tn'],
+                        'message' => Connection::message($connection)];
+                }
+
+                return $base + ['status' => 'needs_network', 'target' => $p['tn'], 'message' => 'Accept the Tailscale invitation from '
+                    .$p['i']['name'].' (it came by e-mail), connect this computer to Tailscale with that account, then join again.'];
             }
-            if ($running && ! $moveNetwork) {
-                return ['status' => 'needs_confirm', 'current' => $ts['tailnet'] ?? '', 'target' => $p['tn']];
+            // a key would replace this computer's Tailscale identity: never without asking
+            if ($signedIn && ! $moveNetwork) {
+                return $base + ['status' => 'needs_confirm', 'current' => $running ? ($ts['tailnet'] ?? '') : null, 'target' => $p['tn']];
             }
             $r = ControlClient::authKey($p['k'], true);
             if (! $r['ok']) {
@@ -189,12 +212,35 @@ final class Invites
         }
         self::storeJoin($userId, $p);
 
-        return ['status' => 'waiting', 'project' => $p['p'], 'inviter' => $p['i']['name'], 'message' => 'Connecting to '.$p['i']['name'].'…'];
+        return $base + ['status' => 'waiting', 'message' => 'Connecting to '.$p['i']['name'].'…'];
+    }
+
+    /**
+     * A copy kept after leaving holds the project's rows under their global
+     * ids, so the project cannot arrive a second time next to it.
+     */
+    private static function checkNoEarlierCopy(string $gid): void
+    {
+        $old = DB::table('collab_projects')->where('gid', $gid)->where('status', 'left')->whereNotNull('project_id')->first();
+        $project = $old ? Project::find($old->project_id) : null;
+        if ($project) {
+            throw ValidationException::withMessages(['invite' => 'This computer still has its earlier copy of "'.$project->name
+                .'" from before it stopped collaborating. Delete that project first (export anything you want to keep), then join again.']);
+        }
+    }
+
+    /** One account at a time joins a project on this computer. */
+    private static function checkNotJoiningElsewhere(int $userId, string $gid): void
+    {
+        if (DB::table('collab_joins')->where('project_gid', $gid)->where('status', 'pending')->where('user_id', '!=', $userId)->exists()) {
+            throw ValidationException::withMessages(['invite' => 'Another account on this computer is already joining this project.']);
+        }
     }
 
     private static function storeJoin(int $userId, array $p): void
     {
-        DB::table('collab_joins')->where('project_gid', $p['p'])->where('status', '!=', 'joined')->delete();
+        self::checkNotJoiningElsewhere($userId, $p['p']);
+        DB::table('collab_joins')->where('project_gid', $p['p'])->where('user_id', $userId)->where('status', '!=', 'joined')->delete();
         DB::table('collab_joins')->insert(['user_id' => $userId, 'project_gid' => $p['p'], 'project_name' => mb_substr((string) $p['pn'], 0, 250),
             'invite' => Crypt::encryptString(json_encode($p)), 'status' => 'pending', 'created_at' => now(), 'updated_at' => now()]);
         ControlClient::rosterChanged();
@@ -230,7 +276,7 @@ final class Invites
             $out[] = ['id' => (int) $j->id, 'project' => $p['p'],
                 'inviter' => ['node' => $p['i']['node'], 'pub' => $p['i']['pub'], 'name' => $p['i']['name'], 'role' => ReviewPolicy::PRIMARY,
                     'addr' => $p['i']['addr'], 'dns' => $p['i']['dns'] ?? ''],
-                'invite' => ['p' => $p['p'], 't' => $p['t'], 'name' => Collab::displayName()]];
+                'invite' => ['p' => $p['p'], 't' => $p['t'], 'name' => Collab::personName((int) $j->user_id)]];
         }
 
         return $out;
@@ -291,6 +337,13 @@ final class Invites
             return;
         }
         $p = json_decode(Crypt::decryptString($join->invite), true);
+        try {
+            self::checkNoEarlierCopy($p['p']);
+        } catch (ValidationException $e) {
+            DB::table('collab_joins')->where('id', $joinId)->update(['status' => 'failed', 'message' => mb_substr($e->getMessage(), 0, 250)]);
+
+            return;
+        }
         $w = (array) ($welcome['project'] ?? []);
         if (($w['gid'] ?? null) !== $p['p'] || ($w['founder'] ?? null) !== $p['f'] || ($w['founder_pub'] ?? null) !== $p['fp']) {
             DB::table('collab_joins')->where('id', $joinId)->update(['status' => 'failed', 'message' => 'The answer did not match the invitation.']);
@@ -299,6 +352,7 @@ final class Invites
         }
         Engine::applying(function () use ($join, $p, $w) {
             Hlc::ensureSettingsRow();
+            self::forgetLeft($p['p']);
             $projectId = DB::table('projects')->insertGetId(['name' => mb_substr((string) ($w['name'] ?: $p['pn']), 0, 250),
                 'description' => $w['description'] ?? null, 'creating_user_id' => $join->user_id, 'origin' => 'collaboration',
                 'created_at' => now(), 'updated_at' => now()]);
@@ -311,6 +365,48 @@ final class Invites
             DB::table('collab_joins')->where('id', $join->id)->update(['status' => 'joined', 'message' => null, 'updated_at' => now()]);
         });
         Applier::apply($p['p'], array_values((array) ($welcome['roster'] ?? [])));
+    }
+
+    /**
+     * Joining a project this computer left before starts afresh: the old
+     * copy stays an ordinary project, and nothing of the old replication
+     * state (ops, versions, id mappings) may point the new copy at it.
+     */
+    private static function forgetLeft(string $gid): void
+    {
+        $old = DB::table('collab_projects')->where('gid', $gid)->where('status', 'left')->first();
+        if (! $old) {
+            return;
+        }
+        // rows a deleted earlier copy left behind would collide with the arriving ones (uuid keys)
+        $trashed = $old->project_id ? Project::withTrashed()->find($old->project_id) : null;
+        if ($trashed?->trashed()) {
+            foreach (array_reverse(SyncSchema::tables(), true) as $tbl => $def) {
+                if ($tbl !== 'projects' && empty($def['int'])) {
+                    foreach (array_chunk(SyncSchema::rowsOfProject($tbl, $trashed->id), 500) as $pks) {
+                        foreach ($pks as $pk) {
+                            SyncSchema::query($tbl, $pk)->delete();
+                        }
+                    }
+                }
+            }
+        }
+        // the rows' id mappings (shadow accounts of collaborators stay: they are shared by projects)
+        DB::table('collab_ops')->where('project_gid', $gid)->whereNotIn('tbl', ['_members', '_users'])->select('tbl', 'row_gid')
+            ->distinct()->orderBy('tbl')->orderBy('row_gid')->chunk(500, function ($rows) {
+                foreach ($rows->groupBy('tbl') as $tbl => $group) {
+                    DB::table('collab_ids')->where('tbl', $tbl)->whereIn('gid', $group->pluck('row_gid')->all())->delete();
+                }
+            });
+        if ($old->project_id) {
+            DB::table('collab_ids')->where('tbl', 'projects')->where('local_id', (string) $old->project_id)->delete();
+        }
+        DB::table('collab_ids')->where('tbl', 'projects')->where('gid', $gid)->delete();
+        DB::table('collab_ops')->where('project_gid', $gid)->delete();
+        DB::table('collab_vv')->where('project_gid', $gid)->delete();
+        DB::table('collab_rows')->where('project_gid', $gid)->delete();
+        DB::table('collab_projects')->where('id', $old->id)->delete();
+        IdMap::reset();
     }
 
     public static function failed(int $joinId, string $message): void
